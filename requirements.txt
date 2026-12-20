@@ -4,3 +4,5 @@ numpy==2.4.6
 pandas==2.2.3
 scikit-learn==1.6.1
 streamlit[auth]==1.68.0
+boto3==1.45.5
+cryptography==50.0.0

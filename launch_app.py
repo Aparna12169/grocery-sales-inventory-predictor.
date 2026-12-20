@@ -2,6 +2,7 @@
 import os
 import sys
 import json
+import subprocess
 
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -129,6 +130,32 @@ def main():
             "Authentication not configured. "
             "Public demo remains available."
         )
+
+    # Offsite backups are opt-in. No R2 requests or new recurring services
+    # are started with the default environment. The worker is independent
+    # of the Streamlit request path and cannot make an app request fail.
+    if (
+        configured
+        and os.environ.get("GROCERY_PRIVATE_DATA_ROOT")
+        and os.environ.get("GROCERY_R2_BACKUP_ENABLED") == "1"
+    ):
+        try:
+            worker_env = {
+                name: value for name, value in os.environ.items()
+                if name.startswith("GROCERY_R2_")
+                or name in ("GROCERY_PRIVATE_DATA_ROOT", "PATH", "HOME",
+                            "SSL_CERT_FILE", "SSL_CERT_DIR", "AWS_CA_BUNDLE",
+                            "PYTHONUNBUFFERED")
+            }
+            subprocess.Popen(
+                [sys.executable, str(root / "business_r2_backup.py"), "worker"],
+                env=worker_env,
+                cwd=root,
+                close_fds=True,
+            )
+            print("Optional encrypted R2 backup worker started.", flush=True)
+        except OSError:
+            print("R2 backup worker could not start; app remains available.", flush=True)
 
     port = os.environ.get("PORT", "8501")
 
