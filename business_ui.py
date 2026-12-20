@@ -1,6 +1,13 @@
 """Presentation helpers; no forecasting or persistence changes."""
 import streamlit as st
 
+def _widget_key(key, locale):
+    """A new widget identity makes deliberate navigation changes stick in the browser."""
+    revision = st.session_state.get(f"{key}__widget_revision", 0)
+    base = f"{key}__locale_{locale}"
+    return f"{base}__rev_{revision}" if revision else base
+
+
 def _choice(kind, label, options, *, key, **kwargs):
     """Keep a language-independent selection, and remount localised widgets.
 
@@ -10,7 +17,7 @@ def _choice(kind, label, options, *, key, **kwargs):
     """
     options = list(options)
     locale = st.session_state.get("app_language", "English")
-    widget_key = f"{key}__locale_{locale}"
+    widget_key = _widget_key(key, locale)
     callback = kwargs.pop("on_change", None)
     multi = kind == "multiselect"
     if multi:
@@ -54,7 +61,7 @@ def tabs(labels, key):
     """Preserve tab position while remounting translated tab labels."""
     labels = list(labels)
     locale = st.session_state.get("app_language", "English")
-    widget_key = f"{key}__locale_{locale}"
+    widget_key = _widget_key(key, locale)
     index = st.session_state.get(key, 0)
     if not isinstance(index, int) or not 0 <= index < len(labels):
         index = 0
@@ -70,6 +77,12 @@ def tabs(labels, key):
     return st.tabs(labels, default=default, key=widget_key, on_change=changed)
 
 def set_choice(key, value):
+    # A dashboard callback runs before the widgets are rebuilt. Merely deleting
+    # a stale session key does not reset a browser widget with the same ID.
+    # Remount it on intentional navigation; preserve ordinary user selections.
+    if st.session_state.get(key) != value:
+        revision_key = f"{key}__widget_revision"
+        st.session_state[revision_key] = st.session_state.get(revision_key, 0) + 1
     st.session_state[key] = value
 
 def format_duration(days, t):
