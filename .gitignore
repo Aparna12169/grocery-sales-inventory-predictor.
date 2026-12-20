@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+*.joblib
+*.sqlite*
+*.db
+*.csv
+!demo_sales_sample.csv
+*.zip
+.env
+.env.*
+.streamlit/secrets.toml
+accounts/
+shop_profiles/
+saved_business_models/
+model_version_history/
+sales_correction_audit/
