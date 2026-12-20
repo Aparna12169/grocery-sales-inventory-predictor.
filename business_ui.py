@@ -8,6 +8,11 @@ def _widget_key(key, locale):
     return f"{base}__rev_{revision}" if revision else base
 
 
+def _remount_widget(key):
+    revision_key = f"{key}__widget_revision"
+    st.session_state[revision_key] = st.session_state.get(revision_key, 0) + 1
+
+
 def _choice(kind, label, options, *, key, **kwargs):
     """Keep a language-independent selection, and remount localised widgets.
 
@@ -17,6 +22,11 @@ def _choice(kind, label, options, *, key, **kwargs):
     """
     options = list(options)
     locale = st.session_state.get("app_language", "English")
+    options_key = f"{key}__widget_options"
+    previous_options = st.session_state.get(options_key)
+    if previous_options is not None and previous_options != options:
+        _remount_widget(key)
+    st.session_state[options_key] = options.copy()
     widget_key = _widget_key(key, locale)
     callback = kwargs.pop("on_change", None)
     multi = kind == "multiselect"
@@ -32,10 +42,11 @@ def _choice(kind, label, options, *, key, **kwargs):
             value = default
         kwargs["index"] = options.index(value) if value in options else None
 
-    # Remove a stale widget when the caller deliberately changes the canonical
-    # choice (e.g. model batch selection or a dashboard shortcut).
+    # A changed canonical selection or options list needs a new widget ID;
+    # removing only the session key can leave the previous browser label.
     if widget_key in st.session_state and st.session_state[widget_key] != value:
-        del st.session_state[widget_key]
+        _remount_widget(key)
+        widget_key = _widget_key(key, locale)
 
     def changed():
         st.session_state[key] = st.session_state[widget_key]
@@ -67,7 +78,8 @@ def tabs(labels, key):
         index = 0
     default = labels[index]
     if widget_key in st.session_state and st.session_state[widget_key] != default:
-        del st.session_state[widget_key]
+        _remount_widget(key)
+        widget_key = _widget_key(key, locale)
 
     def changed():
         selected = st.session_state.get(widget_key)
@@ -81,8 +93,7 @@ def set_choice(key, value):
     # a stale session key does not reset a browser widget with the same ID.
     # Remount it on intentional navigation; preserve ordinary user selections.
     if st.session_state.get(key) != value:
-        revision_key = f"{key}__widget_revision"
-        st.session_state[revision_key] = st.session_state.get(revision_key, 0) + 1
+        _remount_widget(key)
     st.session_state[key] = value
 
 def format_duration(days, t):
