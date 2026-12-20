@@ -63,11 +63,11 @@ def account_storage_root(data_root, claims):
 
     root = Path(data_root).resolve()
 
-    directory = (
-        root / "accounts" / account_key
-    ).resolve()
+    accounts = root / "accounts"
+    directory = accounts / account_key
 
-    if not directory.is_relative_to(root):
+    # A storage alias must never redirect one account to another account.
+    if accounts.is_symlink() or directory.is_symlink() or directory.resolve() != directory:
 
         raise PermissionError("Invalid account storage path.")
 

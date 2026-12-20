@@ -328,6 +328,8 @@ if not trusted_local:
             st.info(
                 t("Real Shop Mode requires sign-in.")
             )
+            st.caption(t("Use the same Google account each time to find your saved shop records."))
+            st.link_button(t("Recover Google account"), "https://accounts.google.com/signin/recovery")
 
             if st.button(t("Sign in with Google")):
 
@@ -382,7 +384,8 @@ if not trusted_local:
         except PermissionError as error:
 
             st.error(t(str(error)))
-
+            if st.button(t("Sign in again"), key="reauthenticate"):
+                st.logout()
             st.stop()
 
         except Exception:
@@ -497,6 +500,7 @@ if st.session_state.get("active_shop_scope") != shop_scope:
         "correction_",
         "corrected_",
         "confirm_correction_",
+        "confirm_upload_replacement_",
         "single_store_selection_dataset_",
         "batch_",
         "stores_",
@@ -531,6 +535,35 @@ if shop_mode == "Demo Mode":
 else:
     _saved_csv = _project_dir / "real_shop_sales_data.csv"
     st.caption(t("Manage your own shop's sales data separately."))
+
+# A shop owner may download their own selected shop records, never another account.
+if shop_mode == "Real Shop Mode" and not trusted_local:
+    from business_shop_backup import create_shop_backup
+
+    with st.sidebar.expander(t("Shop records backup")):
+        st.caption(t("Download a copy of this shop's saved sales, inventory and sales corrections. Keep it somewhere safe."))
+        st.caption(t("This export is not an automatic server backup. Contact support to restore records."))
+        if st.button(t("Prepare backup"), key="prepare_shop_backup"):
+            st.session_state.pop("download_shop_backup", None)
+            try:
+                st.session_state["download_shop_backup"] = create_shop_backup(_project_dir)
+            except ValueError as error:
+                if str(error) == "Shop backup exceeds the 32 MB export limit.":
+                    st.error(t(str(error)))
+                else:
+                    st.error(t("Unable to prepare a shop backup. Please try again."))
+            except Exception:
+                st.error(t("Unable to prepare a shop backup. Please try again."))
+        if "download_shop_backup" in st.session_state:
+            backup_bytes, backup_time = st.session_state["download_shop_backup"]
+            st.caption(t("Backup prepared at {0} (UTC). Prepare a new backup to include later changes.").format(backup_time[:19].replace("T", " ")))
+            st.download_button(
+                t("Download shop backup (ZIP)"), data=backup_bytes,
+                file_name="shop_backup_" + backup_time[:10] + ".zip",
+                mime="application/zip", key="download_shop_backup_button", on_click="ignore"
+            )
+
+from business_sales_corrections import sales_write_lock, save_sales_bytes
 
 # INVENTORY_NAVIGATION_START
 
@@ -607,6 +640,7 @@ if application_section == "Product inventory":
 # INVENTORY_NAVIGATION_END
 
 with st.expander(t("Add or update sales records"), expanded=not _saved_csv.is_file()):
+    st.caption(t("Use Upload to select your CSV file. Keep the column headings unchanged."))
     uploaded = st.file_uploader(
         t("Upload or replace sales CSV"),
         type=["csv"],
@@ -623,17 +657,30 @@ with st.expander(t("Add or update sales records"), expanded=not _saved_csv.is_fi
         else:
             st.success(t("Uploaded CSV is valid."))
 
+            confirm_replacement = True
+            expected_replacement_hash = None
+            if shop_mode == "Real Shop Mode" and _saved_csv.is_file():
+                expected_replacement_hash = hashlib.sha256(_saved_csv.read_bytes()).hexdigest()
+                st.warning(t("Saving this CSV replaces this shop's existing sales records. Download a backup first if needed."))
+                confirm_replacement = st.checkbox(
+                    t("I confirm the existing sales records should be replaced."),
+                    key=f"confirm_upload_replacement_{active_shop_profile_id}_{hashlib.sha256(_candidate).hexdigest()}_{expected_replacement_hash}"
+                )
             if st.button(
                 t("Save uploaded CSV"),
-                key=f"save_{shop_mode}_{active_shop_profile_id}"
+                key=f"save_{shop_mode}_{active_shop_profile_id}",
+                disabled=not confirm_replacement
             ):
-                _temporary_csv = _saved_csv.with_name(
-                    _saved_csv.name + ".tmp"
-                )
-                _temporary_csv.write_bytes(_candidate)
-                _temporary_csv.replace(_saved_csv)
-
-                st.success(t("Sales data saved successfully."))
+                try:
+                    with sales_write_lock(_saved_csv):
+                        if shop_mode == "Real Shop Mode":
+                            current_hash = hashlib.sha256(_saved_csv.read_bytes()).hexdigest() if _saved_csv.is_file() else None
+                            if current_hash != expected_replacement_hash:
+                                raise ValueError("Sales data changed. Review the record again.")
+                        save_sales_bytes(_saved_csv, _candidate)
+                    st.success(t("Sales data saved successfully."))
+                except (ValueError, OSError) as error:
+                    st.error(t('Unable to save: {0}').format(localize_validation_message(error, t)))
 
 
     # MANUAL_SALES_ENTRY_START
@@ -695,64 +742,60 @@ with st.expander(t("Add or update sales records"), expanded=not _saved_csv.is_fi
                     "onpromotion": int(promotion_qty)
                 }])
 
-                if _saved_csv.is_file():
+                with sales_write_lock(_saved_csv):
+                    if _saved_csv.is_file():
 
-                    existing, _, error = read_and_validate_csv(
-                        _saved_csv.read_bytes()
-                    )
+                        existing, _, error = read_and_validate_csv(
+                            _saved_csv.read_bytes()
+                        )
+
+                        if error:
+                            raise ValueError(error)
+
+                        duplicate = (
+                            (existing["date"] == record_date) &
+                            (existing["store_nbr"] == int(store_id)) &
+                            (existing["family"] == category)
+                        ).any()
+
+                        if duplicate:
+                            matching = existing.loc[
+                                (existing["date"] == record_date) &
+                                (existing["store_nbr"] == int(store_id)) &
+                                (existing["family"] == category)
+                            ].iloc[0]
+
+                            if (
+                                matching["sales"] == float(sales_qty)
+                                and matching["onpromotion"] == int(promotion_qty)
+                            ):
+                                raise _AlreadySaved(
+                                    t("This sales record is already saved. No duplicate added.")
+                                )
+
+                            raise ValueError(
+                                t("A record with different sales values already exists.")
+                            )
+
+                        combined = pd.concat(
+                            [existing, new_record],
+                            ignore_index=True
+                        )
+
+                    else:
+                        combined = new_record
+
+                    candidate = combined.to_csv(
+                        index=False,
+                        date_format="%Y-%m-%d"
+                    ).encode("utf-8")
+
+                    _, _, error = read_and_validate_csv(candidate)
 
                     if error:
                         raise ValueError(error)
 
-                    duplicate = (
-                        (existing["date"] == record_date) &
-                        (existing["store_nbr"] == int(store_id)) &
-                        (existing["family"] == category)
-                    ).any()
-
-                    if duplicate:
-                        matching = existing.loc[
-                            (existing["date"] == record_date) &
-                            (existing["store_nbr"] == int(store_id)) &
-                            (existing["family"] == category)
-                        ].iloc[0]
-
-                        if (
-                            matching["sales"] == float(sales_qty)
-                            and matching["onpromotion"] == int(promotion_qty)
-                        ):
-                            raise _AlreadySaved(
-                                t("This sales record is already saved. No duplicate added.")
-                            )
-
-                        raise ValueError(
-                            t("A record with different sales values already exists.")
-                        )
-
-                    combined = pd.concat(
-                        [existing, new_record],
-                        ignore_index=True
-                    )
-
-                else:
-                    combined = new_record
-
-                candidate = combined.to_csv(
-                    index=False,
-                    date_format="%Y-%m-%d"
-                ).encode("utf-8")
-
-                _, _, error = read_and_validate_csv(candidate)
-
-                if error:
-                    raise ValueError(error)
-
-                temp_csv = _saved_csv.with_name(
-                    _saved_csv.name + ".tmp"
-                )
-
-                temp_csv.write_bytes(candidate)
-                temp_csv.replace(_saved_csv)
+                    save_sales_bytes(_saved_csv, candidate)
 
                 st.success(t("Daily sales saved successfully!"))
 

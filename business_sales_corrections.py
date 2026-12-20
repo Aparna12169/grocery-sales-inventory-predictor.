@@ -4,6 +4,8 @@ import io
 import json
 import os
 import tempfile
+import time
+from contextlib import contextmanager
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,6 +13,39 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+
+@contextmanager
+def sales_write_lock(csv_path, timeout=10):
+    """Serialize read/modify/write operations for one shop across sessions."""
+    lock_path = Path(csv_path).with_suffix(".csv.lock")
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(lock_path), flags, 0o600)
+    locked = False
+    try:
+        deadline = time.monotonic() + timeout
+        while not locked:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+            except (BlockingIOError, PermissionError):
+                if time.monotonic() >= deadline:
+                    raise ValueError("Another session is saving sales. Please try again.")
+                time.sleep(0.05)
+        yield
+    finally:
+        # Closing the descriptor releases the operating-system file lock.
+        os.close(fd)
+
+
+def save_sales_bytes(csv_path, content):
+    """Caller must hold sales_write_lock while checking and replacing records."""
+    _atomic_write(csv_path, content)
 
 def data_fingerprint(content):
     return hashlib.sha256(content).hexdigest()
@@ -29,6 +64,8 @@ def _atomic_write(path, content):
 
         with os.fdopen(fd, "wb") as file:
             file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
 
         os.replace(temp_name, path)
 
@@ -36,7 +73,7 @@ def _atomic_write(path, content):
         Path(temp_name).unlink(missing_ok=True)
 
 
-def correct_sales_record(
+def _correct_sales_record_unlocked(
     csv_path,
     expected_hash,
     sale_date,
@@ -172,3 +209,11 @@ def correct_sales_record(
         "audit_id": transaction_id
     }
 
+
+def correct_sales_record(csv_path, expected_hash, sale_date, store_id, family,
+                         new_sales, new_promotions, validator):
+    with sales_write_lock(csv_path):
+        return _correct_sales_record_unlocked(
+            csv_path, expected_hash, sale_date, store_id, family,
+            new_sales, new_promotions, validator
+        )

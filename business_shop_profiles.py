@@ -167,9 +167,12 @@ def shop_storage_root(root, profile_id):
 
         raise ValueError("Invalid shop profile ID.")
 
-    directory = (
-        root / "shop_profiles" / profile_id
-    )
+    root = root.resolve()
+    profiles = root / "shop_profiles"
+    directory = profiles / profile_id
+
+    if profiles.is_symlink() or directory.is_symlink() or directory.resolve() != directory:
+        raise ValueError("Invalid shop storage path.")
 
     directory.mkdir(
         parents=True,
