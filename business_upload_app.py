@@ -167,6 +167,9 @@ def forecast_following_day(
 
 
 from grocery_ui_translations import TRANSLATIONS
+from business_ui_locale import OVERRIDES
+import business_ui as ui
+ui.apply_theme()
 
 
 app_language = st.selectbox(
@@ -182,12 +185,18 @@ def t(text):
         "हिन्दी": 2
     }.get(app_language)
 
-    values = TRANSLATIONS.get(text, ())
+    values = OVERRIDES.get(text, TRANSLATIONS.get(text, ()))
 
     if index is None or index >= len(values):
         return text
 
     return values[index]
+
+
+def demo_label(value):
+    return t(value) if shop_mode == "Demo Mode" and value in (
+        "BEVERAGES", "DAIRY", "GRAINS", "Rice", "UHT milk 1 L", "packet", "kg"
+    ) else value
 
 
 def localized_table(value):
@@ -196,6 +205,12 @@ def localized_table(value):
         return value
 
     result = value.copy()
+    if shop_mode == "Demo Mode":
+        for column in ("family", "Product category", "Product family"):
+            if column in result.columns:
+                result[column] = result[column].map(demo_label)
+    if result.index.name:
+        result.index.name = t(result.index.name)
 
     if "AI worked better?" in result.columns:
         result["AI worked better?"] = result["AI worked better?"].map(t)
@@ -208,37 +223,50 @@ def localized_table(value):
     return result
 
 
-st.title(t("🛒 Grocery Sales Predictor"))
+st.title(t("🛒 Grocery Sales & Stock Predictor"))
+# Welcome page: a guest must explicitly choose sample or real data.
+from pathlib import Path as _SavedDataPath
+import os
 
-interface_view = st.radio(
-    t("Choose interface view"),
-    ["Shop View", "Advanced View"],
-    format_func=t,
-    horizontal=True,
-    key="interface_view"
-)
+trusted_local = os.environ.get("GROCERY_TRUSTED_LOCAL") == "1"
+logged_in = not trusted_local and st.user.to_dict().get("is_logged_in", False)
+if "shop_mode" not in st.session_state:
+    st.session_state["shop_mode"] = "Real Shop Mode" if logged_in else None
 
+if st.session_state["shop_mode"] is None:
+    st.caption(t("Sales forecasting and inventory management"))
+    st.header(t("Welcome!"))
+    st.write(t("Choose how you would like to use the application."))
+    real, demo = st.columns(2)
+    with real:
+        with st.container(border=True):
+            st.subheader(t("Manage my shop"))
+            st.write(t("Private sales records, stock management and forecasts."))
+            st.button(t("Open my shop"), type="primary", width="stretch",
+                      on_click=ui.set_choice, args=("shop_mode", "Real Shop Mode"))
+    with demo:
+        with st.container(border=True):
+            st.subheader(t("Try demo"))
+            st.write(t("Explore the application with sample sales and inventory."))
+            st.button(t("Try demo"), width="stretch", key="welcome_demo",
+                      on_click=ui.set_choice, args=("shop_mode", "Demo Mode"))
+    st.stop()
+
+shop_mode = st.session_state["shop_mode"]
+with st.sidebar:
+    st.subheader(t("Settings"))
+    st.write(t(shop_mode))
+    st.button(t("Change mode"), width="stretch",
+              on_click=ui.set_choice, args=("shop_mode", None))
+    interface_view = ui.radio(
+        t("Choose interface view"), ["Shop View", "Advanced View"],
+        format_func=t, key="interface_view"
+    )
 advanced_view = interface_view == "Advanced View"
-
 if advanced_view:
     st.caption(t("Sales forecasting, model evaluation and simple stock planning — experimental prototype"))
-    st.info(t("Use a validated CSV with columns: date, store_nbr, family, sales, onpromotion. One model is trained per selected product family."))
-else:
-    st.caption(t("Enter your sales, prepare forecasts and plan how much stock you need."))
-
-
 
 # AUTO_SAVED_CSV_START
-from pathlib import Path as _SavedDataPath
-
-shop_mode = st.radio(
-    t("Choose mode"),
-    ["Demo Mode", "Real Shop Mode"],
-    format_func=t,
-    key="shop_mode",
-    horizontal=True
-)
-
 # SHOP_PROFILE_START
 
 from business_shop_profiles import (
@@ -315,7 +343,7 @@ if not trusted_local:
 
             st.stop()
 
-        if st.button(t("Sign out")):
+        if st.sidebar.button(t("Sign out"), width="stretch"):
 
             st.logout()
 
@@ -371,7 +399,7 @@ active_shop_profile_id = "demo"
 
 if shop_mode == "Real Shop Mode":
 
-    with st.expander(t("Manage shop profiles")):
+    with st.sidebar.expander(t("Manage shop profiles")):
 
         with st.form(
             "create_shop_profile_form",
@@ -421,7 +449,7 @@ if shop_mode == "Real Shop Mode":
             previous if previous in shop_names else "default"
         )
 
-    active_shop_profile_id = st.selectbox(
+    active_shop_profile_id = ui.selectbox(
         t("Choose shop"),
         list(shop_names),
         format_func=lambda profile_id: (
@@ -461,7 +489,8 @@ if st.session_state.get("active_shop_scope") != shop_scope:
         "model_storage_status",
         "main_family_selection",
         "trend_store",
-        "run_horizon_backtest"
+        "run_horizon_backtest",
+        "sales_tab"
     }
 
     reset_prefixes = (
@@ -488,7 +517,7 @@ if st.session_state.get("active_shop_scope") != shop_scope:
 
     for key in list(st.session_state.keys()):
 
-        if key in reset_keys or str(key).startswith(reset_prefixes):
+        if str(key).split("__locale_")[0] in reset_keys or str(key).startswith(reset_prefixes):
 
             st.session_state.pop(key, None)
 
@@ -505,13 +534,51 @@ else:
 
 # INVENTORY_NAVIGATION_START
 
-application_section = st.radio(
+application_section = ui.radio(
     t("Choose application section"),
-    ["Sales forecasting", "Product inventory"],
-    horizontal=True,
-    format_func=t,
-    key="application_section"
+    ["Overview", "Sales forecasting", "Product inventory"],
+    horizontal=True, format_func=t, key="application_section"
 )
+
+if application_section == "Overview":
+    import business_inventory as inv
+    from datetime import date
+    db = inv.inventory_database_path(_project_dir, shop_mode)
+    inv.initialize_inventory(db)
+    report = inv.inventory_summary(db, 7)
+    sales = None
+    if _saved_csv.is_file():
+        sales, _, _ = read_and_validate_csv(_saved_csv.read_bytes())
+    st.header(t("Shop overview"))
+    cards = st.columns(4)
+    cards[0].metric(t("Registered products"), len(report))
+    cards[1].metric(t("Low-stock products"), int(report["low_stock"].sum()) if not report.empty else 0)
+    cards[2].metric(t("Products approaching expiry"), int((report["expiring_soon_stock"] > 0).sum()) if not report.empty else 0)
+    cards[3].metric(t("Uploaded records"), len(sales) if sales is not None else 0)
+    st.subheader(t("Quick actions"))
+    prefix = "inventory_" + shop_mode
+    if active_shop_profile_id not in ("default", "demo"):
+        prefix += "_" + active_shop_profile_id
+    def go_inventory(action):
+        ui.set_choice("application_section", "Product inventory")
+        ui.set_choice(prefix + "_action", action)
+    def go_sales(tab):
+        ui.set_choice("application_section", "Sales forecasting")
+        ui.set_choice("sales_tab", tab)
+    a, b, c, d = st.columns(4)
+    a.button(t("Enter daily sales") if shop_mode == "Real Shop Mode" else t("Sales overview"),
+             width="stretch", on_click=go_sales, args=(0,))
+    b.button(t("Register product"), width="stretch", on_click=go_inventory, args=("Register product",))
+    c.button(t("Receive stock"), width="stretch", on_click=go_inventory, args=("Receive stock",))
+    d.button(t("Sales forecasts"), width="stretch", type="primary", on_click=go_sales, args=(3,))
+    if report.empty and sales is None:
+        st.info(t("Register your first product or add historical sales data to begin."))
+    else:
+        if not report.empty and report["low_stock"].any():
+            st.warning(t("Some products have reached their reorder threshold."))
+        if sales is not None:
+            st.caption(t("Last recorded date") + ": " + sales["date"].max().date().isoformat())
+    st.stop()
 
 if application_section == "Product inventory":
 
@@ -539,362 +606,365 @@ if application_section == "Product inventory":
 
 # INVENTORY_NAVIGATION_END
 
-uploaded = st.file_uploader(
-    t("Upload or replace sales CSV"),
-    type=["csv"],
-    key=f"upload_{shop_mode}_{active_shop_profile_id}"
-)
+with st.expander(t("Add or update sales records"), expanded=not _saved_csv.is_file()):
+    uploaded = st.file_uploader(
+        t("Upload or replace sales CSV"),
+        type=["csv"],
+        key=f"upload_{shop_mode}_{active_shop_profile_id}"
+    )
 
-if uploaded is not None:
-    _candidate = uploaded.getvalue()
+    if uploaded is not None:
+        _candidate = uploaded.getvalue()
 
-    _, _, _upload_error = read_and_validate_csv(_candidate)
+        _, _, _upload_error = read_and_validate_csv(_candidate)
 
-    if _upload_error:
-        st.error(t('Invalid CSV: {0}').format(f'{_upload_error}'))
-    else:
-        st.success(t("Uploaded CSV is valid."))
+        if _upload_error:
+            st.error(t('Invalid CSV: {0}').format(f'{_upload_error}'))
+        else:
+            st.success(t("Uploaded CSV is valid."))
 
-        if st.button(
-            t("Save uploaded CSV"),
-            key=f"save_{shop_mode}_{active_shop_profile_id}"
-        ):
-            _temporary_csv = _saved_csv.with_name(
-                _saved_csv.name + ".tmp"
-            )
-            _temporary_csv.write_bytes(_candidate)
-            _temporary_csv.replace(_saved_csv)
-
-            st.success(t("Sales data saved successfully."))
-
-
-# MANUAL_SALES_ENTRY_START
-class _AlreadySaved(Exception):
-    pass
-
-
-if shop_mode == "Real Shop Mode":
-
-    st.subheader(t("Enter daily sales"))
-
-    with st.form(f"manual_sales_form_{active_shop_profile_id}"):
-
-        sale_date = st.date_input(t("Sales date"))
-
-        store_id = st.number_input(
-            t("Store number"),
-            min_value=1,
-            value=1,
-            step=1
-        )
-
-        product_family = st.text_input(
-            t("Product category"),
-            placeholder=t("Example: DAIRY")
-        )
-
-        sales_qty = st.number_input(
-            t("Sales quantity"),
-            min_value=0.0,
-            step=1.0
-        )
-
-        promotion_qty = st.number_input(
-            t("Number of products on promotion"),
-            min_value=0,
-            step=1
-        )
-
-        submitted = st.form_submit_button(t("Save daily sales"))
-
-    if submitted:
-
-        try:
-            category = product_family.strip().upper()
-
-            if not category:
-                raise ValueError(t("Enter a product category."))
-
-            record_date = pd.Timestamp(sale_date)
-
-            new_record = pd.DataFrame([{
-                "date": record_date,
-                "store_nbr": int(store_id),
-                "family": category,
-                "sales": float(sales_qty),
-                "onpromotion": int(promotion_qty)
-            }])
-
-            if _saved_csv.is_file():
-
-                existing, _, error = read_and_validate_csv(
-                    _saved_csv.read_bytes()
+            if st.button(
+                t("Save uploaded CSV"),
+                key=f"save_{shop_mode}_{active_shop_profile_id}"
+            ):
+                _temporary_csv = _saved_csv.with_name(
+                    _saved_csv.name + ".tmp"
                 )
+                _temporary_csv.write_bytes(_candidate)
+                _temporary_csv.replace(_saved_csv)
+
+                st.success(t("Sales data saved successfully."))
+
+
+    # MANUAL_SALES_ENTRY_START
+    class _AlreadySaved(Exception):
+        pass
+
+
+    if shop_mode == "Real Shop Mode":
+
+        st.subheader(t("Enter daily sales"))
+
+        with st.form(f"manual_sales_form_{active_shop_profile_id}"):
+
+            sale_date = st.date_input(t("Sales date"))
+
+            store_id = st.number_input(
+                t("Store number"),
+                min_value=1,
+                value=1,
+                step=1
+            )
+
+            product_family = st.text_input(
+                t("Product category"),
+                placeholder=t("Example: DAIRY")
+            )
+
+            sales_qty = st.number_input(
+                t("Sales quantity"),
+                min_value=0.0, value=None,
+                step=1.0
+            )
+
+            promotion_qty = st.number_input(
+                t("Number of products on promotion"),
+                min_value=0,
+                step=1
+            )
+
+            submitted = st.form_submit_button(t("Save daily sales"))
+
+        if submitted:
+
+            try:
+                category = product_family.strip().upper()
+                if sales_qty is None:
+                    raise ValueError(t("Enter the sales quantity, including zero if nothing was sold."))
+
+                if not category:
+                    raise ValueError(t("Enter a product category."))
+
+                record_date = pd.Timestamp(sale_date)
+
+                new_record = pd.DataFrame([{
+                    "date": record_date,
+                    "store_nbr": int(store_id),
+                    "family": category,
+                    "sales": float(sales_qty),
+                    "onpromotion": int(promotion_qty)
+                }])
+
+                if _saved_csv.is_file():
+
+                    existing, _, error = read_and_validate_csv(
+                        _saved_csv.read_bytes()
+                    )
+
+                    if error:
+                        raise ValueError(error)
+
+                    duplicate = (
+                        (existing["date"] == record_date) &
+                        (existing["store_nbr"] == int(store_id)) &
+                        (existing["family"] == category)
+                    ).any()
+
+                    if duplicate:
+                        matching = existing.loc[
+                            (existing["date"] == record_date) &
+                            (existing["store_nbr"] == int(store_id)) &
+                            (existing["family"] == category)
+                        ].iloc[0]
+
+                        if (
+                            matching["sales"] == float(sales_qty)
+                            and matching["onpromotion"] == int(promotion_qty)
+                        ):
+                            raise _AlreadySaved(
+                                t("This sales record is already saved. No duplicate added.")
+                            )
+
+                        raise ValueError(
+                            t("A record with different sales values already exists.")
+                        )
+
+                    combined = pd.concat(
+                        [existing, new_record],
+                        ignore_index=True
+                    )
+
+                else:
+                    combined = new_record
+
+                candidate = combined.to_csv(
+                    index=False,
+                    date_format="%Y-%m-%d"
+                ).encode("utf-8")
+
+                _, _, error = read_and_validate_csv(candidate)
 
                 if error:
                     raise ValueError(error)
 
-                duplicate = (
-                    (existing["date"] == record_date) &
-                    (existing["store_nbr"] == int(store_id)) &
-                    (existing["family"] == category)
-                ).any()
+                temp_csv = _saved_csv.with_name(
+                    _saved_csv.name + ".tmp"
+                )
 
-                if duplicate:
-                    matching = existing.loc[
-                        (existing["date"] == record_date) &
-                        (existing["store_nbr"] == int(store_id)) &
-                        (existing["family"] == category)
-                    ].iloc[0]
+                temp_csv.write_bytes(candidate)
+                temp_csv.replace(_saved_csv)
 
-                    if (
-                        matching["sales"] == float(sales_qty)
-                        and matching["onpromotion"] == int(promotion_qty)
-                    ):
-                        raise _AlreadySaved(
-                            t("This sales record is already saved. No duplicate added.")
-                        )
+                st.success(t("Daily sales saved successfully!"))
 
-                    raise ValueError(
-                        t("A record with different sales values already exists.")
+            except _AlreadySaved as message:
+                st.info(str(message))
+
+            except (ValueError, OSError) as error:
+                st.error(t('Unable to save: {0}').format(f'{error}'))
+
+    # MANUAL_SALES_ENTRY_END
+
+    # SALES_CORRECTION_UI_START
+
+    if shop_mode == "Real Shop Mode" and _saved_csv.is_file():
+
+        from business_sales_corrections import (
+            correct_sales_record,
+            data_fingerprint
+        )
+
+        with st.expander(t("Correct an existing sales record")):
+
+            original_content = _saved_csv.read_bytes()
+
+            correction_data, _, correction_error = read_and_validate_csv(
+                original_content
+            )
+
+            if correction_error:
+
+                st.error(
+                    t("Unable to load sales for correction: {0}").format(
+                        correction_error
                     )
-
-                combined = pd.concat(
-                    [existing, new_record],
-                    ignore_index=True
                 )
 
             else:
-                combined = new_record
 
-            candidate = combined.to_csv(
-                index=False,
-                date_format="%Y-%m-%d"
-            ).encode("utf-8")
-
-            _, _, error = read_and_validate_csv(candidate)
-
-            if error:
-                raise ValueError(error)
-
-            temp_csv = _saved_csv.with_name(
-                _saved_csv.name + ".tmp"
-            )
-
-            temp_csv.write_bytes(candidate)
-            temp_csv.replace(_saved_csv)
-
-            st.success(t("Daily sales saved successfully!"))
-
-        except _AlreadySaved as message:
-            st.info(str(message))
-
-        except (ValueError, OSError) as error:
-            st.error(t('Unable to save: {0}').format(f'{error}'))
-
-# MANUAL_SALES_ENTRY_END
-
-# SALES_CORRECTION_UI_START
-
-if shop_mode == "Real Shop Mode" and _saved_csv.is_file():
-
-    from business_sales_corrections import (
-        correct_sales_record,
-        data_fingerprint
-    )
-
-    with st.expander(t("Correct an existing sales record")):
-
-        original_content = _saved_csv.read_bytes()
-
-        correction_data, _, correction_error = read_and_validate_csv(
-            original_content
-        )
-
-        if correction_error:
-
-            st.error(
-                t("Unable to load sales for correction: {0}").format(
-                    correction_error
-                )
-            )
-
-        else:
-
-            correction_store = st.selectbox(
-                t("Store number"),
-                sorted(correction_data["store_nbr"].unique().tolist()),
-                key="correction_store"
-            )
-
-            store_records = correction_data.loc[
-                correction_data["store_nbr"] == correction_store
-            ]
-
-            correction_family = st.selectbox(
-                t("Product category"),
-                sorted(store_records["family"].unique().tolist()),
-                key=f"correction_family_{correction_store}"
-            )
-
-            category_records = store_records.loc[
-                store_records["family"] == correction_family
-            ]
-
-            available_dates = sorted(
-                category_records["date"].dt.strftime("%Y-%m-%d").unique(),
-                reverse=True
-            )
-
-            correction_date = st.selectbox(
-                t("Sales date"),
-                available_dates,
-                key=f"correction_date_{correction_store}_{correction_family}"
-            )
-
-            record = category_records.loc[
-                category_records["date"] == pd.Timestamp(correction_date)
-            ].iloc[0]
-
-            expected_hash = data_fingerprint(original_content)
-
-            record_key = hashlib.sha256(
-                f"{correction_store}|{correction_family}|{correction_date}|{expected_hash}".encode()
-            ).hexdigest()[:16]
-
-            st.caption(
-                t("Current sales: {0} units; current promotion count: {1}.").format(
-                    record["sales"],
-                    record["onpromotion"]
-                )
-            )
-
-            with st.form(f"correction_form_{active_shop_profile_id}_{record_key}"):
-
-                corrected_sales = st.number_input(
-                    t("Corrected sales quantity"),
-                    min_value=0.0,
-                    value=float(record["sales"]),
-                    step=1.0,
-                    key=f"corrected_sales_{record_key}"
+                correction_store = ui.selectbox(
+                    t("Store number"),
+                    sorted(correction_data["store_nbr"].unique().tolist()),
+                    key="correction_store"
                 )
 
-                corrected_promotions = st.number_input(
-                    t("Corrected promotion count"),
-                    min_value=0,
-                    value=int(record["onpromotion"]),
-                    step=1,
-                    key=f"corrected_promotions_{record_key}"
+                store_records = correction_data.loc[
+                    correction_data["store_nbr"] == correction_store
+                ]
+
+                correction_family = ui.selectbox(
+                    t("Product category"),
+                    sorted(store_records["family"].unique().tolist()),
+                    key=f"correction_family_{correction_store}"
                 )
 
-                confirmation = st.checkbox(
-                    t("I confirm that the existing record should be changed."),
-                    key=f"confirm_correction_{record_key}"
+                category_records = store_records.loc[
+                    store_records["family"] == correction_family
+                ]
+
+                available_dates = sorted(
+                    category_records["date"].dt.strftime("%Y-%m-%d").unique(),
+                    reverse=True
                 )
 
-                correction_submitted = st.form_submit_button(
-                    t("Save correction")
+                correction_date = ui.selectbox(
+                    t("Sales date"),
+                    available_dates,
+                    key=f"correction_date_{correction_store}_{correction_family}"
                 )
 
-            if correction_submitted:
+                record = category_records.loc[
+                    category_records["date"] == pd.Timestamp(correction_date)
+                ].iloc[0]
 
-                if not confirmation:
+                expected_hash = data_fingerprint(original_content)
 
-                    st.warning(
-                        t("Confirm the correction before saving.")
+                record_key = hashlib.sha256(
+                    f"{correction_store}|{correction_family}|{correction_date}|{expected_hash}".encode()
+                ).hexdigest()[:16]
+
+                st.caption(
+                    t("Current sales: {0} units; current promotion count: {1}.").format(
+                        record["sales"],
+                        record["onpromotion"]
+                    )
+                )
+
+                with st.form(f"correction_form_{active_shop_profile_id}_{record_key}"):
+
+                    corrected_sales = st.number_input(
+                        t("Corrected sales quantity"),
+                        min_value=0.0,
+                        value=float(record["sales"]),
+                        step=1.0,
+                        key=f"corrected_sales_{record_key}"
                     )
 
-                else:
+                    corrected_promotions = st.number_input(
+                        t("Corrected promotion count"),
+                        min_value=0,
+                        value=int(record["onpromotion"]),
+                        step=1,
+                        key=f"corrected_promotions_{record_key}"
+                    )
 
-                    try:
+                    confirmation = st.checkbox(
+                        t("I confirm that the existing record should be changed."),
+                        key=f"confirm_correction_{record_key}"
+                    )
 
-                        correction_result = correct_sales_record(
-                            _saved_csv,
-                            expected_hash,
-                            correction_date,
-                            correction_store,
-                            correction_family,
-                            corrected_sales,
-                            corrected_promotions,
-                            read_and_validate_csv
+                    correction_submitted = st.form_submit_button(
+                        t("Save correction")
+                    )
+
+                if correction_submitted:
+
+                    if not confirmation:
+
+                        st.warning(
+                            t("Confirm the correction before saving.")
                         )
 
-                        if correction_result["status"] == "corrected":
-
-                            st.success(
-                                t("Sales correction saved successfully.")
-                            )
-
-                        elif correction_result["status"] == "unchanged":
-
-                            st.info(t("No values have changed."))
-
-                        else:
-
-                            st.warning(t(
-                                "Sales corrected, but the pending audit must be reviewed."
-                            ))
-
-                    except Exception as error:
-
-                        st.error(
-                            t("Unable to correct sales record: {0}").format(
-                                t(str(error))
-                            )
-                        )
-
-            if advanced_view:
-
-                import json
-
-                audit_folder = _project_dir / "sales_correction_audit"
-
-                if audit_folder.exists():
-
-                    audit_records = []
-
-                    recent_audits = sorted(
-                        audit_folder.glob("*.json"),
-                        key=lambda item: item.stat().st_mtime,
-                        reverse=True
-                    )[:50]
-
-                    for audit_file in recent_audits:
+                    else:
 
                         try:
 
-                            audit_records.append(
-                                json.loads(
-                                    audit_file.read_text(encoding="utf-8")
+                            correction_result = correct_sales_record(
+                                _saved_csv,
+                                expected_hash,
+                                correction_date,
+                                correction_store,
+                                correction_family,
+                                corrected_sales,
+                                corrected_promotions,
+                                read_and_validate_csv
+                            )
+
+                            if correction_result["status"] == "corrected":
+
+                                st.success(
+                                    t("Sales correction saved successfully.")
+                                )
+
+                            elif correction_result["status"] == "unchanged":
+
+                                st.info(t("No values have changed."))
+
+                            else:
+
+                                st.warning(t(
+                                    "Sales corrected, but the pending audit must be reviewed."
+                                ))
+
+                        except Exception as error:
+
+                            st.error(
+                                t("Unable to correct sales record: {0}").format(
+                                    t(str(error))
                                 )
                             )
 
-                        except (OSError, ValueError):
-                            continue
+                if advanced_view:
 
-                    if audit_records:
+                    import json
 
-                        st.subheader(t("Sales correction history"))
+                    audit_folder = _project_dir / "sales_correction_audit"
 
-                        audit_table = pd.DataFrame(audit_records)
+                    if audit_folder.exists():
 
-                        st.dataframe(
-                            localized_table(
-                                audit_table[[
-                                    "timestamp_utc",
-                                    "date",
-                                    "store_nbr",
-                                    "family",
-                                    "old_sales",
-                                    "new_sales",
-                                    "old_promotions",
-                                    "new_promotions",
-                                    "status"
-                                ]]
-                            ),
-                            width="stretch",
-                            hide_index=True
-                        )
+                        audit_records = []
+
+                        recent_audits = sorted(
+                            audit_folder.glob("*.json"),
+                            key=lambda item: item.stat().st_mtime,
+                            reverse=True
+                        )[:50]
+
+                        for audit_file in recent_audits:
+
+                            try:
+
+                                audit_records.append(
+                                    json.loads(
+                                        audit_file.read_text(encoding="utf-8")
+                                    )
+                                )
+
+                            except (OSError, ValueError):
+                                continue
+
+                        if audit_records:
+
+                            st.subheader(t("Sales correction history"))
+
+                            audit_table = pd.DataFrame(audit_records)
+
+                            st.dataframe(
+                                localized_table(
+                                    audit_table[[
+                                        "timestamp_utc",
+                                        "date",
+                                        "store_nbr",
+                                        "family",
+                                        "old_sales",
+                                        "new_sales",
+                                        "old_promotions",
+                                        "new_promotions",
+                                        "status"
+                                    ]]
+                                ),
+                                width="stretch",
+                                hide_index=True
+                            )
 
 # SALES_CORRECTION_UI_END
 
@@ -1059,7 +1129,7 @@ for family, result in st.session_state.get("model_freshness", {}).items():
 # MODEL_PERSISTENCE_END
 
 families = sorted(data["family"].unique().tolist())
-selected_family = st.selectbox(t("Choose product family to view or train individually"), families, key="main_family_selection")
+selected_family = ui.selectbox(t("Choose product family to view or train individually"), families, format_func=demo_label, key="main_family_selection")
 family_data = data.loc[data["family"] == selected_family].copy()
 
 readiness = check_business_training_history(family_data)
@@ -1091,20 +1161,20 @@ else:
         "📦 Forecast & stock"
     ]
 
-tab_overview, tab_quality, tab_train, tab_forecast = st.tabs([t(name) for name in tab_names])
+tab_overview, tab_quality, tab_train, tab_forecast = ui.tabs([t(name) for name in tab_names], key="sales_tab")
 
 with tab_overview:
-    st.subheader(t('Sales dashboard — {0}').format(f'{selected_family}'))
+    st.subheader(t('Sales dashboard — {0}').format(demo_label(selected_family)))
     store_options = sorted(family_data["store_nbr"].unique().astype(int).tolist())
-    store_choice = st.selectbox(t("View store (sales charts and validation results)"), store_options, key="trend_store")
+    store_choice = ui.selectbox(t("View store (sales charts and validation results)"), store_options, key="trend_store")
     store_chart = family_data.loc[family_data["store_nbr"] == store_choice].sort_values("date")
-    st.line_chart(store_chart.tail(90).set_index("date")["sales"])
+    st.line_chart(store_chart.tail(90).set_index("date")["sales"].rename(t("Sales quantity")), x_label=t("Date"), y_label=t("Sales quantity"))
     st.caption(t("Most recent 90 recorded dates. Missing records are not assumed to be zero sales."))
     st.subheader(t('Sales summary — Store {0}').format(f'{store_choice}'))
     store_stats = family_data.groupby("store_nbr")["sales"].agg(
         recorded_days="count", average_daily_sales="mean", total_recorded_sales="sum"
     ).round(2)
-    st.dataframe(localized_table(store_stats.loc[[store_choice]]), width="stretch")
+    st.dataframe(localized_table(store_stats.loc[[store_choice]].reset_index()), width="stretch")
     st.download_button(
         t("Download selected-family CSV"),
         data=family_data.to_csv(index=False).encode("utf-8"),
@@ -1178,177 +1248,177 @@ with tab_quality:
 
 with tab_train:
     st.subheader(
-        t('Train {0} forecasting model').format(f'{selected_family}')
+        t('Train {0} forecasting model').format(demo_label(selected_family))
         if advanced_view
-        else t('Prepare {0} sales forecasts').format(f'{selected_family}')
+        else t('Prepare {0} sales forecasts').format(demo_label(selected_family))
     )
 
-    st.markdown("### Select product categories")
+    if advanced_view:
+        st.subheader(t("Select product categories"))
 
-    # Synchronise initial batch selection with Overview
-    batch_family_key = f"batch_families_{file_hash[:12]}"
-    batch_store_key = f"batch_stores_{file_hash[:12]}"
-    batch_view_key = f"batch_view_{file_hash[:12]}"
+        # Synchronise initial batch selection with Overview
+        batch_family_key = f"batch_families_{file_hash[:12]}"
+        batch_store_key = f"batch_stores_{file_hash[:12]}"
+        batch_view_key = f"batch_view_{file_hash[:12]}"
 
-    current_view = (selected_family, int(store_choice))
+        current_view = (selected_family, int(store_choice))
 
-    if st.session_state.get(batch_view_key) != current_view:
-        st.session_state[batch_family_key] = [selected_family]
-        st.session_state[batch_store_key] = [int(store_choice)]
-        st.session_state[batch_view_key] = current_view
+        if st.session_state.get(batch_view_key) != current_view:
+            st.session_state[batch_family_key] = [selected_family]
+            st.session_state[batch_store_key] = [int(store_choice)]
+            st.session_state[batch_view_key] = current_view
 
-    def _sync_main_family_from_batch():
-        chosen = st.session_state.get(batch_family_key, [])
-        if len(chosen) == 1:
-            st.session_state["main_family_selection"] = chosen[0]
+        def _sync_main_family_from_batch():
+            chosen = st.session_state.get(batch_family_key, [])
+            if len(chosen) == 1:
+                st.session_state["main_family_selection"] = chosen[0]
 
-    families_to_train = st.multiselect(
-        t("Choose product categories to train together"),
-        options=families,
-        key=batch_family_key, on_change=_sync_main_family_from_batch)
+        families_to_train = ui.multiselect(
+            t("Choose product categories to train together"),
+            options=families, format_func=demo_label,
+            key=batch_family_key, on_change=_sync_main_family_from_batch)
 
-    if families_to_train:
-        category_data = data.loc[
-            data["family"].isin(families_to_train)
-        ]
+        if families_to_train:
+            category_data = data.loc[
+                data["family"].isin(families_to_train)
+            ]
 
-        category_readiness = check_business_training_history(
-            category_data
-        )
-
-        category_summary = (
-            category_readiness.groupby("family")
-            .agg(
-                Available_Stores=("store_nbr", "nunique"),
-                Stores_Ready=("ready_for_training", "sum")
-            )
-            .reset_index()
-            .rename(columns={
-                "family": "Product category",
-                "Available_Stores": "Stores available",
-                "Stores_Ready": "Stores ready to train"
-            })
-        )
-
-        st.dataframe(
-            localized_table(category_summary),
-            width="stretch",
-            hide_index=True
-        )
-
-    else:
-        st.info(t("Select at least one product category."))
-
-    st.caption(
-        t("Train all eligible stores for the selected product "
-        "categories using the button below. You can still "
-        "train an individual category separately.")
-    )
-
-    # Detect all available stores automatically
-    batch_store_options = sorted(
-        data["store_nbr"].astype(int).unique().tolist()
-    )
-
-    # Convenient controls for businesses with many stores
-    select_all_col, clear_col = st.columns(2)
-
-    with select_all_col:
-        if st.button(
-            t("Select All Stores"),
-            key=f"select_all_stores_{file_hash[:12]}"
-        ):
-            st.session_state[batch_store_key] = (
-                batch_store_options.copy()
+            category_readiness = check_business_training_history(
+                category_data
             )
 
-    with clear_col:
-        if st.button(
-            t("Clear Store Selection"),
-            key=f"clear_stores_{file_hash[:12]}"
-        ):
-            st.session_state[batch_store_key] = []
-
-    batch_stores = st.multiselect(
-        t("Choose stores for selected categories"),
-        options=batch_store_options,
-        key=batch_store_key
-    )
-
-    st.caption(
-        t('{0} of {1} stores selected.').format(f'{len(batch_stores)}', f'{len(batch_store_options)}')
-    )
-
-    st.caption(
-        t("Select one, several or all stores. Only stores "
-        "with enough sales history in each category "
-        "will be included in training.")
-    )
-
-    if st.button(
-        t("Prepare forecasts for selected categories"),
-        key="batch_train_button",
-        disabled=not families_to_train or not batch_stores
-    ):
-
-        from business_batch_training import (
-            train_multiple_families
-        )
-
-        with st.spinner(
-            "Learning from your sales history..."
-        ):
-            batch_packages, batch_skipped = (
-                train_multiple_families(
-                    data,
-                    families_to_train,
-                    selected_stores=batch_stores
+            category_summary = (
+                category_readiness.groupby("family")
+                .agg(
+                    Available_Stores=("store_nbr", "nunique"),
+                    Stores_Ready=("ready_for_training", "sum")
                 )
+                .reset_index()
+                .rename(columns={
+                    "family": "Product category",
+                    "Available_Stores": "Stores available",
+                    "Stores_Ready": "Stores ready to train"
+                })
             )
 
-        if batch_packages:
+            st.dataframe(
+                localized_table(category_summary),
+                width="stretch",
+                hide_index=True
+            )
 
-            st.session_state.setdefault(
-                "trained_packages", {}
-            ).update(batch_packages)
+        else:
+            st.info(t("Select at least one product category."))
 
-            st.session_state[
-                "trained_file_hash"
-            ] = file_hash
+        st.caption(
+            t("Train all eligible stores for the selected product "
+            "categories using the button below. You can still "
+            "train an individual category separately.")
+        )
 
-            # Synchronize training-store selections.
-            # This block runs before the store multiselect.
-            for family_name, model_package in (
-                batch_packages.items()
+        # Detect all available stores automatically
+        batch_store_options = sorted(
+            data["store_nbr"].astype(int).unique().tolist()
+        )
+
+        # Convenient controls for businesses with many stores
+        select_all_col, clear_col = st.columns(2)
+
+        with select_all_col:
+            if st.button(
+                t("Select All Stores"),
+                key=f"select_all_stores_{file_hash[:12]}"
             ):
-                st.session_state[
-                    f"stores_{family_name}"
-                ] = list(
-                    model_package["store_numbers"]
+                st.session_state[batch_store_key] = (
+                    batch_store_options.copy()
                 )
 
-            st.success(
-                "Sales models prepared for: "
-                + ", ".join(batch_packages.keys())
-            )
+        with clear_col:
+            if st.button(
+                t("Clear Store Selection"),
+                key=f"clear_stores_{file_hash[:12]}"
+            ):
+                st.session_state[batch_store_key] = []
 
-            st.info(
-                t("Choose a product category above to view "
-                "its results and sales forecasts.")
-            )
+        batch_stores = ui.multiselect(
+            t("Choose stores for selected categories"),
+            options=batch_store_options,
+            key=batch_store_key
+        )
 
-        for family_name, reason in (
-            batch_skipped.items()
+        st.caption(
+            t('{0} of {1} stores selected.').format(f'{len(batch_stores)}', f'{len(batch_store_options)}')
+        )
+
+        st.caption(
+            t("Select one, several or all stores. Only stores "
+            "with enough sales history in each category "
+            "will be included in training.")
+        )
+
+        if st.button(
+            t("Prepare forecasts for selected categories"),
+            key="batch_train_button",
+            disabled=not families_to_train or not batch_stores
         ):
-            st.warning(
-                t('{0}: Could not prepare a model. {1}').format(f'{family_name}', f'{reason}')
+
+            from business_batch_training import (
+                train_multiple_families
             )
 
-        if not batch_packages:
-            st.error(
-                t("No models could be trained. "
-                "Please review your sales data.")
-            )
+            with st.spinner(
+                t("Learning from your sales history...")
+            ):
+                batch_packages, batch_skipped = (
+                    train_multiple_families(
+                        data,
+                        families_to_train,
+                        selected_stores=batch_stores
+                    )
+                )
+
+            if batch_packages:
+
+                st.session_state.setdefault(
+                    "trained_packages", {}
+                ).update(batch_packages)
+
+                st.session_state[
+                    "trained_file_hash"
+                ] = file_hash
+
+                # Synchronize training-store selections.
+                # This block runs before the store multiselect.
+                for family_name, model_package in (
+                    batch_packages.items()
+                ):
+                    st.session_state[
+                        f"stores_{family_name}"
+                    ] = list(
+                        model_package["store_numbers"]
+                    )
+
+                st.success(
+                    t("Sales models prepared for: {0}").format(", ".join(map(demo_label, batch_packages.keys())))
+                )
+
+                st.info(
+                    t("Choose a product category above to view "
+                    "its results and sales forecasts.")
+                )
+
+            for family_name, reason in (
+                batch_skipped.items()
+            ):
+                st.warning(
+                    t('{0}: Could not prepare a model. {1}').format(f'{family_name}', f'{reason}')
+                )
+
+            if not batch_packages:
+                st.error(
+                    t("No models could be trained. "
+                    "Please review your sales data.")
+                )
     if eligible_stores:
 
         if st.button(
@@ -1386,17 +1456,18 @@ with tab_train:
                 st.session_state[selection_key] = list(eligible_stores)
 
             st.session_state[dataset_key] = file_hash
-        st.caption(t('Individual training: {0} stores eligible for {1} (based on the main product-family selection).').format(f'{len(eligible_stores)}', f'{selected_family}'))
-        included_stores = st.multiselect(
+        st.caption(t('Individual training: {0} stores eligible for {1} (based on the main product-family selection).').format(f'{len(eligible_stores)}', demo_label(selected_family)))
+        included_stores = ui.multiselect(
             t("Stores to train (select one or multiple)"), eligible_stores,
              key=f"stores_{selected_family}"
         )
     else:
         included_stores = []
         st.warning(t("No stores have the minimum 365 recorded sales days for this category."))
-    st.caption(t("Uses date-based 70% training / 15% validation / 15% reserved test split. The test set is not evaluated here."))
+    if advanced_view:
+        st.caption(t("Uses date-based 70% training / 15% validation / 15% reserved test split. The test set is not evaluated here."))
 
-    if st.button(t("Train and evaluate selected stores"), type="primary", disabled=not included_stores):
+    if st.button(t("Train and evaluate selected stores" if advanced_view else "Prepare sales forecast"), type="primary", disabled=not included_stores):
         try:
             selection = family_data.loc[family_data["store_nbr"].isin(included_stores)].copy()
             aligned = align_business_daily_calendar(selection)
@@ -1418,7 +1489,7 @@ with tab_train:
             if (valid_train.reindex(included_stores, fill_value=0) < 150).any() or (valid_val.reindex(included_stores, fill_value=0) < 30).any():
                 raise ValueError("Insufficient chronological training or validation records for one or more stores.")
 
-            with st.spinner("Training and checking historical accuracy..."):
+            with st.spinner(t("Training and checking historical accuracy...")):
                 validation_model = train_business_random_forest(split["X_train"], split["y_train"])
                 metrics = evaluate_business_model(validation_model, split["X_val"], split["y_val"])
                 by_store = evaluate_business_model_by_store(validation_model, split["X_val"], split["y_val"], prepared)
@@ -1485,7 +1556,7 @@ with tab_train:
                 "sales estimates. Results may differ in future.")
             )
 
-        evaluation_store = st.selectbox(
+        evaluation_store = ui.selectbox(
             t("View detailed results for a store"),
             options=[
                 int(store)
@@ -1816,14 +1887,14 @@ with tab_forecast:
     st.subheader(t("Sales forecasts"))
 
 
-    forecast_view = st.radio(
+    forecast_view = ui.radio(
         t("Choose forecast view"),
         [
             "All trained categories",
             "One category (main selection)",
             "Quick forecast (limited history)"
         ],
-        index=2 if shop_mode == "Real Shop Mode" and not eligible_stores else 0,
+        index=2 if not st.session_state.get("trained_packages") else 0,
         horizontal=True,
         key=f"forecast_view_mode_{shop_mode}",
         format_func=t
@@ -1858,9 +1929,9 @@ with tab_forecast:
                 "categories and stores together.")
             )
 
-            forecast_families = st.multiselect(
+            forecast_families = ui.multiselect(
                 t("Choose trained product categories"),
-                options=sorted(valid_packages),
+                options=sorted(valid_packages), format_func=demo_label,
                 default=sorted(valid_packages),
                 key=f"forecast_categories_{file_hash[:12]}"
             )
@@ -1871,13 +1942,13 @@ with tab_forecast:
                 for store in valid_packages[family]["store_numbers"]
             })
 
-            forecast_store_filter = st.multiselect(
+            forecast_store_filter = ui.multiselect(
                 t("Filter stores (leave empty to show all)"),
                 options=available_forecast_stores,
                 key=f"forecast_store_filter_{file_hash[:12]}"
             )
 
-            combined_horizon = st.selectbox(
+            combined_horizon = ui.selectbox(
                 t("Forecast duration"),
                 [1, 7, 14, 30],
                 format_func=lambda d: t("Next day") if d == 1 else f"{d} {t('days')}",
@@ -1899,7 +1970,7 @@ with tab_forecast:
                 forecast_parts = []
                 forecast_problems = []
 
-                with st.spinner("Preparing sales estimates..."):
+                with st.spinner(t("Preparing sales estimates...")):
 
                     for family in forecast_families:
 
@@ -2037,14 +2108,14 @@ with tab_forecast:
             "Uses a simple weekly estimate initially and evaluates alternative forecasting methods after 42 consecutive sales days."
         ))
 
-        quick_store = st.selectbox(
+        quick_store = ui.selectbox(
             t("Choose store for quick forecast"),
             sorted(family_data["store_nbr"].unique().tolist()),
             key="quick_forecast_store",
             format_func=lambda store: t("Store {0}").format(store)
         )
 
-        quick_horizon = st.selectbox(
+        quick_horizon = ui.selectbox(
             t("Forecast duration"),
             [1, 7, 14, 30],
             index=1,
@@ -2083,10 +2154,8 @@ with tab_forecast:
                 "ridge": "Lightweight Ridge Regression"
             }
 
-            st.metric(
-                t("Selected forecasting method"),
-                t(method_labels[quick_info["method"]])
-            )
+            if advanced_view:
+                st.metric(t("Selected forecasting method"), t(method_labels[quick_info["method"]]))
 
             st.caption(
                 t("Consecutive sales days available: {0}").format(
@@ -2149,8 +2218,8 @@ with tab_forecast:
             quick_stock = st.number_input(
                 t("Current stock (units)"),
                 min_value=0,
-                value=0,
-                key="quick_stock"
+                value=None, step=1,
+                key=f"quick_stock_{selected_family}_{quick_store}", placeholder=t("Enter actual current stock")
             )
 
             quick_lead = st.number_input(
@@ -2169,7 +2238,9 @@ with tab_forecast:
 
             coverage = int(quick_lead) + int(quick_safety)
 
-            if coverage > len(quick_result):
+            if quick_stock is None:
+                st.info(t("Enter your current stock to calculate the estimated order quantity."))
+            elif coverage > len(quick_result):
 
                 st.warning(t(
                     "Select a longer forecast or reduce the required stock days."
@@ -2204,7 +2275,7 @@ with tab_forecast:
                 t("Forecasts begin after each store's last recorded sales date. "
                 "For old historical CSVs, this is a historical demonstration—not a forecast for tomorrow's real calendar date.")
             )
-            individual_horizon = st.selectbox(
+            individual_horizon = ui.selectbox(
                 t("Forecast duration"),
                 [1, 7, 14, 30],
                 format_func=lambda d: t("Next day") if d == 1 else f"{d} {t('days')}",
@@ -2257,7 +2328,7 @@ with tab_forecast:
 
                     comparison["Store"] = comparison[
                         "store_nbr"
-                    ].apply(lambda n: f"Store {int(n)}")
+                    ].apply(lambda n: t("Store {0}").format(int(n)))
 
                     comparison = comparison.drop(
                         columns=["store_nbr"]
@@ -2267,25 +2338,26 @@ with tab_forecast:
                         value_name="Sales quantity"
                     )
 
+                    comparison["Estimate"] = comparison["Estimate"].map(t)
                     chart = alt.Chart(comparison).mark_bar().encode(
                         x=alt.X(
                             "Store:N",
                             axis=alt.Axis(
-                                title="Store",
+                                title=t("Store"),
                                 labelAngle=0
                             )
                         ),
                         xOffset="Estimate:N",
                         y=alt.Y(
                             "Sales quantity:Q",
-                            title="Sales quantity"
+                            title=t("Sales quantity")
                         ),
-                        color="Estimate:N",
+                        color=alt.Color("Estimate:N", title=t("Estimate")),
                         tooltip=[
-                            "Store:N",
-                            "Estimate:N",
+                            alt.Tooltip("Store:N", title=t("Store")),
+                            alt.Tooltip("Estimate:N", title=t("Estimate")),
                             alt.Tooltip(
-                                "Sales quantity:Q",
+                                "Sales quantity:Q", title=t("Sales quantity"),
                                 format=",.2f"
                             )
                         ]
@@ -2308,7 +2380,7 @@ with tab_forecast:
                     daily_chart = forecasts.copy()
 
                     daily_chart["Store"] = daily_chart["store_nbr"].apply(
-                        lambda n: f"Store {int(n)}"
+                        lambda n: t("Store {0}").format(int(n))
                     )
 
                     daily_chart["forecast_date"] = pd.to_datetime(
@@ -2320,11 +2392,11 @@ with tab_forecast:
                     ).encode(
                         x=alt.X("forecast_date:T", title=t("Date")),
                         y=alt.Y("rf_predicted_sales:Q", title=t("Estimated sales")),
-                        color="Store:N",
+                        color=alt.Color("Store:N", title=t("Store")),
                         tooltip=[
-                            "Store",
-                            "forecast_date:T",
-                            "rf_predicted_sales:Q"
+                            alt.Tooltip("Store:N", title=t("Store")),
+                            alt.Tooltip("forecast_date:T", title=t("Date")),
+                            alt.Tooltip("rf_predicted_sales:Q", title=t("Estimated sales"))
                         ]
                     )
 
@@ -2338,7 +2410,7 @@ with tab_forecast:
 
                 st.subheader(t("Plan your stock (rough estimate)"))
 
-                stock_store = st.selectbox(
+                stock_store = ui.selectbox(
                     t("Choose store for stock planning"),
                     sorted(forecasts["store_nbr"].unique().tolist()),
                     key="stock_store"
@@ -2346,7 +2418,8 @@ with tab_forecast:
 
                 on_hand = st.number_input(
                     t("Current stock (units)"),
-                    min_value=0, value=0, step=1
+                    min_value=0, value=None, step=1, key=f"stock_on_hand_{selected_family}_{stock_store}",
+                    placeholder=t("Enter actual current stock")
                 )
 
                 lead_days = st.number_input(
@@ -2392,7 +2465,9 @@ with tab_forecast:
                         .sum()
                     )
 
-                if estimated_demand is not None:
+                if on_hand is None:
+                    st.info(t("Enter your current stock to calculate the estimated order quantity."))
+                elif estimated_demand is not None:
 
                     requirement = math.ceil(estimated_demand)
 
@@ -2625,4 +2700,4 @@ with tab_forecast:
 
 
 st.divider()
-st.caption(t("Prototype: compatible trained models are saved automatically. This application is not yet validated for deployment. Keep sales data and saved models private."))
+st.caption(t("Forecasts are estimates, not guarantees. Use your shop records and judgement when ordering stock."))

@@ -3,11 +3,21 @@ from datetime import date, timedelta
 
 import streamlit as st
 import business_inventory as inv
+import business_ui as ui
 
 
-def inventory_table(data, t):
+def inventory_table(data, t, demo=False):
 
     display = data.copy()
+    if demo:
+        for col in ("family", "product_name", "unit"):
+            if col in display.columns:
+                display[col] = display[col].map(lambda x: t(x) if x in (
+                    "BEVERAGES", "DAIRY", "GRAINS", "Rice", "UHT milk 1 L", "packet", "kg"
+                ) else x)
+    if "note" in display.columns and "movement_type" in display.columns:
+        display.loc[(display["movement_type"] == "sale") &
+                    (display["note"] == "Earliest expiry first"), "note"] = t("Earliest expiry first")
 
     if "low_stock" in display.columns:
 
@@ -85,7 +95,7 @@ def render_inventory(root, mode, t, advanced_view=False, profile_id=None):
         t("Manage individual products and stock independently of category-level sales forecasts.")
     )
 
-    action = st.radio(
+    action = ui.radio(
         t("Inventory activity"),
         [
             "Stock overview",
@@ -96,11 +106,16 @@ def render_inventory(root, mode, t, advanced_view=False, profile_id=None):
             "Batch and movement history",
             "Product forecasts"
         ],
-        format_func=t,
+        format_func=t, horizontal=True,
         key=prefix + "_action"
     )
 
     products = inv.list_products(db)
+    demo = mode == "Demo Mode"
+    def show_table(data, _t):
+        inventory_table(data, _t, demo)
+    def sample_label(value):
+        return t(value) if demo and value in ("Rice", "UHT milk 1 L", "packet", "kg") else value
 
     try:
 
@@ -162,7 +177,7 @@ def render_inventory(root, mode, t, advanced_view=False, profile_id=None):
                     t("Stock at or past its recorded expiry date is blocked from automatic sales allocation.")
                 )
 
-            inventory_table(report, t)
+            show_table(report, t)
 
             st.caption(
                 t("Stock without a recorded expiry date is not automatically blocked.")
@@ -181,29 +196,30 @@ def render_inventory(root, mode, t, advanced_view=False, profile_id=None):
                 )
 
                 sku = st.text_input(
-                    t("Product SKU"), max_chars=64
+                    t("Product SKU"), max_chars=64, placeholder=t("Example: MILK001"), key=prefix + "_register_sku"
                 )
 
                 name = st.text_input(
-                    t("Product name"), max_chars=120
+                    t("Product name"), max_chars=120, key=prefix + "_register_name"
                 )
 
                 family = st.text_input(
-                    t("Product category"), max_chars=80
+                    t("Product category"), max_chars=80, key=prefix + "_register_family"
                 )
 
                 unit = st.text_input(
                     t("Stock unit"),
-                    value="packet",
-                    max_chars=24
+                    value="", placeholder=t("Examples: packet, kg, bottle"),
+                    max_chars=24, key=prefix + "_register_unit"
                 )
 
                 threshold = st.number_input(
                     t("Reorder threshold"),
                     min_value=0.0,
                     max_value=1000000000.0,
-                    value=10.0,
+                    value=None,
                     step=0.001,
+                    placeholder=t("Enter minimum stock quantity"),
                     format="%.3f"
                 )
 
@@ -212,7 +228,14 @@ def render_inventory(root, mode, t, advanced_view=False, profile_id=None):
                 )
 
             if submitted:
-
+                for value, label in ((sku, "Product SKU"), (name, "Product name"),
+                                     (family, "Product category"), (unit, "Stock unit")):
+                    if not value.strip():
+                        st.error(t("Please enter: {0}").format(t(label)))
+                        return
+                if threshold is None:
+                    st.error(t("Please enter: {0}").format(t("Reorder threshold")))
+                    return
                 inv.register_product(
                     db, store, sku, name,
                     family, unit, threshold
@@ -220,7 +243,7 @@ def render_inventory(root, mode, t, advanced_view=False, profile_id=None):
 
                 st.success(t("Product registered successfully."))
 
-            inventory_table(inv.list_products(db), t)
+            show_table(inv.list_products(db), t)
 
         elif action in [
             "Receive stock",
@@ -236,18 +259,25 @@ def render_inventory(root, mode, t, advanced_view=False, profile_id=None):
             choices = {
                 (int(row.store_nbr), row.sku): (
                     f"{t('Store')} {row.store_nbr}: "
-                    f"{row.product_name} ({row.sku})"
-                    f" — {row.unit}"
+                    f"{sample_label(row.product_name)} ({row.sku})"
+                    f" — {sample_label(row.unit)}"
                 )
                 for row in products.itertuples()
             }
 
-            store, sku = st.selectbox(
-                t("Choose inventory product"),
-                list(choices),
+            selected_product = ui.selectbox(
+                t("Choose inventory product"), list(choices), index=None,
                 format_func=lambda item: choices[item],
                 key=prefix + "_product"
             )
+            if selected_product is None:
+                st.info(t("Select a product to continue."))
+                return
+            store, sku = selected_product
+            has_expiry = action == "Receive stock" and st.checkbox(
+                t("Record expiry date"), key=prefix + "_has_expiry"
+            )
+
 
             with st.form(prefix + "_" + action):
 
@@ -255,7 +285,7 @@ def render_inventory(root, mode, t, advanced_view=False, profile_id=None):
                     t("Quantity"),
                     min_value=0.001,
                     max_value=1000000000.0,
-                    value=1.0,
+                    value=None,
                     step=0.001,
                     format="%.3f"
                 )
@@ -268,14 +298,10 @@ def render_inventory(root, mode, t, advanced_view=False, profile_id=None):
 
                 if action == "Receive stock":
 
-                    has_expiry = st.checkbox(
-                        t("Record expiry date")
-                    )
-
-                    expiry = st.date_input(
-                        t("Expiry date (if selected)"),
-                        value=date.today() + timedelta(days=7)
-                    )
+                    expiry = None
+                    if has_expiry:
+                        expiry = st.date_input(t("Expiry date"), value=None,
+                                               key=prefix + "_receipt_expiry")
 
                     note = st.text_input(t("Notes"))
 
@@ -284,7 +310,12 @@ def render_inventory(root, mode, t, advanced_view=False, profile_id=None):
                 )
 
             if submitted:
-
+                if quantity is None:
+                    st.error(t("Please enter: {0}").format(t("Quantity")))
+                    return
+                if action == "Receive stock" and has_expiry and expiry is None:
+                    st.error(t("Please enter: {0}").format(t("Expiry date")))
+                    return
                 if action == "Receive stock":
 
                     inv.receive_stock(
@@ -307,7 +338,7 @@ def render_inventory(root, mode, t, advanced_view=False, profile_id=None):
 
             report = inv.inventory_summary(db)
 
-            inventory_table(
+            show_table(
                 report.loc[
                     (report["store_nbr"] == store)
                     & (report["sku"] == sku)
@@ -328,21 +359,24 @@ def render_inventory(root, mode, t, advanced_view=False, profile_id=None):
             choices = {
                 row.batch_id: (
                     f"{t('Store')} {row.store_nbr}: "
-                    f"{row.product_name} — "
-                    f"{row.remaining_stock} {row.unit} — "
+                    f"{sample_label(row.product_name)} — "
+                    f"{row.remaining_stock} {sample_label(row.unit)} — "
                     f"{row.expiry_date or t('No expiry recorded')} "
                     f"({row.batch_id[:8]})"
                 )
                 for row in batches.itertuples()
             }
 
-            batch_id = st.selectbox(
+            batch_id = ui.selectbox(
                 t("Choose stock batch"),
-                list(choices),
+                list(choices), index=None,
                 format_func=lambda item: choices[item],
                 key=prefix + "_disposal_batch"
             )
 
+            if batch_id is None:
+                st.info(t("Select a stock batch to continue."))
+                return
             row = batches.loc[
                 batches["batch_id"] == batch_id
             ].iloc[0]
@@ -356,7 +390,7 @@ def render_inventory(root, mode, t, advanced_view=False, profile_id=None):
                 quantity = st.number_input(
                     t("Disposal quantity"),
                     min_value=0.001,
-                    value=min(1.0, available),
+                    value=None,
                     max_value=available,
                     step=0.001,
                     format="%.3f"
@@ -387,8 +421,11 @@ def render_inventory(root, mode, t, advanced_view=False, profile_id=None):
 
                     st.warning(t("Confirm the stock removal first."))
 
+                elif quantity is None:
+                    st.error(t("Please enter: {0}").format(t("Disposal quantity")))
+                elif not reason.strip():
+                    st.error(t("Please enter: {0}").format(t("Disposal reason")))
                 else:
-
                     inv.dispose_stock(
                         db, batch_id, quantity,
                         movement_day, reason
@@ -396,7 +433,7 @@ def render_inventory(root, mode, t, advanced_view=False, profile_id=None):
 
                     st.success(t("Stock disposal recorded successfully."))
 
-            inventory_table(
+            show_table(
                 inv.list_inventory_batches(db),
                 t
             )
@@ -404,14 +441,14 @@ def render_inventory(root, mode, t, advanced_view=False, profile_id=None):
         elif action == "Product forecasts":
 
             render_sku_forecast(
-                db, products, t, prefix
+                db, products, t, prefix, advanced_view, demo
             )
 
         else:
 
             st.subheader(t("Stock batches"))
 
-            inventory_table(
+            show_table(
                 inv.list_inventory_batches(db),
                 t
             )
@@ -428,7 +465,7 @@ def render_inventory(root, mode, t, advanced_view=False, profile_id=None):
                     columns=["movement_id", "batch_id"]
                 )
 
-            inventory_table(movements, t)
+            show_table(movements, t)
 
             st.caption(
                 t("Showing up to 200 recent stock movements.")
@@ -445,7 +482,7 @@ def render_inventory(root, mode, t, advanced_view=False, profile_id=None):
 
 # SKU_FORECAST_UI_START
 
-def render_sku_forecast(db, products, t, prefix):
+def render_sku_forecast(db, products, t, prefix, advanced_view=False, demo=False):
 
     from business_sku_forecast import (
         confirm_sku_sales_day,
@@ -463,12 +500,12 @@ def render_sku_forecast(db, products, t, prefix):
     choices = {
         (int(row.store_nbr), row.sku): (
             f"{t('Store')} {row.store_nbr}: "
-            f"{row.product_name} ({row.sku})"
+            f"{t(row.product_name) if demo and row.product_name in ("Rice", "UHT milk 1 L") else row.product_name} ({row.sku})"
         )
         for row in products.itertuples()
     }
 
-    store, sku = st.selectbox(
+    store, sku = ui.selectbox(
         t("Choose inventory product"),
         list(choices),
         format_func=lambda item: choices[item],
@@ -480,7 +517,7 @@ def render_sku_forecast(db, products, t, prefix):
         & (products["sku"] == sku)
     ].iloc[0]
 
-    unit = product["unit"]
+    unit = t(product["unit"]) if demo and product["unit"] in ("kg", "packet") else product["unit"]
 
     st.subheader(t("Confirm daily product sales"))
 
@@ -567,15 +604,11 @@ def render_sku_forecast(db, products, t, prefix):
 
     st.subheader(t("Individual product forecasts"))
 
-    horizon = st.selectbox(
+    horizon = ui.selectbox(
         t("Forecast duration"),
         [1, 7, 14, 30],
         index=1,
-        format_func=lambda days: (
-            t("Next day")
-            if days == 1
-            else t(f"{days} days")
-        ),
+        format_func=lambda days: ui.format_duration(days, t),
         key=prefix + "_sku_horizon"
     )
 
@@ -602,11 +635,8 @@ def render_sku_forecast(db, products, t, prefix):
         "ridge": t("Ridge regression")
     }
 
-    st.write(
-        t("Selected method: {0}").format(
-            methods[info["selected_method"]]
-        )
-    )
+    if advanced_view:
+        st.write(t("Selected method: {0}").format(methods[info["selected_method"]]))
 
     st.metric(
         t("Forecast sales total"),
