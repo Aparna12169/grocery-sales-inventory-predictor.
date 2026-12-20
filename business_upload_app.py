@@ -167,7 +167,7 @@ def forecast_following_day(
 
 
 from grocery_ui_translations import TRANSLATIONS
-from business_ui_locale import OVERRIDES
+from business_ui_locale import OVERRIDES, localize_validation_message
 import business_ui as ui
 ui.apply_theme()
 
@@ -619,7 +619,7 @@ with st.expander(t("Add or update sales records"), expanded=not _saved_csv.is_fi
         _, _, _upload_error = read_and_validate_csv(_candidate)
 
         if _upload_error:
-            st.error(t('Invalid CSV: {0}').format(f'{_upload_error}'))
+            st.error(t('Invalid CSV: {0}').format(localize_validation_message(_upload_error, t)))
         else:
             st.success(t("Uploaded CSV is valid."))
 
@@ -760,7 +760,7 @@ with st.expander(t("Add or update sales records"), expanded=not _saved_csv.is_fi
                 st.info(str(message))
 
             except (ValueError, OSError) as error:
-                st.error(t('Unable to save: {0}').format(f'{error}'))
+                st.error(t('Unable to save: {0}').format(localize_validation_message(error, t)))
 
     # MANUAL_SALES_ENTRY_END
 
@@ -981,7 +981,7 @@ else:
 file_hash = hashlib.sha256(content).hexdigest()
 data, validation_messages, validation_error = read_and_validate_csv(content)
 if validation_error:
-    st.error(t('CSV validation failed: {0}').format(f'{validation_error}'))
+    st.error(t('CSV validation failed: {0}').format(localize_validation_message(validation_error, t)))
     st.stop()
 st.success(t("CSV successfully passed all five validation checks."))
 
@@ -1187,7 +1187,7 @@ with tab_quality:
     if advanced_view:
         st.subheader(t("CSV validation"))
         for message in validation_messages:
-            st.write("✅", message)
+            st.write("✅", localize_validation_message(message, t))
         st.subheader(t("Missing calendar dates"))
         try:
             missing_report = find_missing_sales_dates(family_data)
