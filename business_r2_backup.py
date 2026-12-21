@@ -411,8 +411,22 @@ def main():
                     backup_status("some retrainable model caches were skipped")
                 last_verified_day = day
             except Exception as error:
-                # Exception class is safe; SDK exception messages can contain identifiers.
-                backup_status("FAILED (" + type(error).__name__ + "); review configuration, quota and logs")
+                # Emit only allowlisted SDK error codes and operation names, never raw messages or request data.
+                from botocore.exceptions import ClientError
+                detail = type(error).__name__
+                if isinstance(error, ClientError):
+                    known_codes = {"AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch",
+                                   "NoSuchBucket", "NoSuchKey", "InvalidArgument", "InvalidRequest",
+                                   "NotImplemented", "MethodNotAllowed", "PreconditionFailed",
+                                   "AuthorizationHeaderMalformed", "ExpiredToken", "InvalidToken",
+                                   "RequestTimeTooSkewed", "SlowDown", "ServiceUnavailable",
+                                   "400", "401", "403", "404", "405", "412", "429", "500", "503"}
+                    code = error.response.get("Error", {}).get("Code")
+                    operation = error.operation_name
+                    detail += ": " + (code if code in known_codes else "other S3 error")
+                    if operation in {"ListObjectsV2", "PutObject", "GetObject"}:
+                        detail += " during " + operation
+                backup_status("FAILED (" + detail + "); review configuration, quota and logs")
                 if args.mode == "once":
                     raise SystemExit(1) from None
         if args.mode == "once":
