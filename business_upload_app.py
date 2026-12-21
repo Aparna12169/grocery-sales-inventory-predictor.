@@ -34,7 +34,7 @@ from business_training import (
 st.set_page_config(page_title="Grocery Sales Predictor", page_icon="🛒", layout="wide")
 
 
-@st.cache_data(show_spinner=False)
+# Do not retain parsed customer CSV data in a server-wide cache.
 def read_and_validate_csv(content: bytes):
     """Return (validated DataFrame, validation messages, error)."""
     try:
@@ -223,7 +223,70 @@ def localized_table(value):
     return result
 
 
+# Public customer information is available before login in every supported language.
+CUSTOMER_SUPPORT_EMAIL = "aparnaaks7@gmail.com"
+CUSTOMER_HELP = {
+    "English": (
+        "Privacy, terms and support", "Privacy notice",
+        "This service uses Google sign-in to identify your account. It stores the shop names, sales, promotions, inventory, expiry records, corrections, saved models and forecasts you enter or generate. These records are used to operate your shop workspace and recover it if data is lost. Google provides sign-in, Railway hosts the app and private storage, and Cloudflare R2 holds encrypted backups. Hosting and sign-in services may process connection and diagnostic information. Do not enter customer names, phone numbers, payment details or other unnecessary personal information. Demo data is temporary; never upload confidential records in demo mode. Saved shop records remain until removed; backup copies may remain until their configured expiry or removal.",
+        "Terms of use",
+        "Use only records you own or have permission to upload. Do not attempt to access another account, misuse the service, or share login credentials. Forecasts and stock suggestions are estimates, not guarantees; verify stock, expiry and purchase decisions yourself. Availability and recovery are not guaranteed. This service does not process subscription payments.",
+        "Contact, privacy requests and data deletion",
+        "Email support for a problem, a copy or correction of your records, or a request to delete a shop or your account data. Describe the request and use the email associated with your account when possible. We will verify account ownership before any disclosure or deletion. Requests are handled manually; sending an email does not automatically erase data. Do not include passwords, access keys, or customer records in your email.",
+    ),
+    "മലയാളം": (
+        "സ്വകാര്യത, ഉപയോഗ നിബന്ധനകൾ, സഹായം", "സ്വകാര്യതാ അറിയിപ്പ്",
+        "നിങ്ങളുടെ അക്കൗണ്ട് തിരിച്ചറിയാൻ Google സൈൻ ഇൻ ഉപയോഗിക്കുന്നു. നിങ്ങൾ നൽകുന്ന കടയുടെ പേര്, വിൽപ്പന, ഓഫറുകൾ, സ്റ്റോക്ക്, കാലാവധി, തിരുത്തലുകൾ, സേവ് ചെയ്ത മോഡലുകൾ, പ്രവചനങ്ങൾ എന്നിവ കടയുടെ പ്രവർത്തനത്തിനും ഡാറ്റ വീണ്ടെടുക്കുന്നതിനുമായി സൂക്ഷിക്കുന്നു. Google സൈൻ ഇൻ നൽകുന്നു; Railway ആപ്പും സ്വകാര്യ സ്റ്റോറേജും ഹോസ്റ്റ് ചെയ്യുന്നു; Cloudflare R2 എൻക്രിപ്റ്റ് ചെയ്ത ബാക്കപ്പുകൾ സൂക്ഷിക്കുന്നു. ഈ സേവനങ്ങൾ കണക്ഷൻ വിവരങ്ങളും സാങ്കേതിക വിവരങ്ങളും കൈകാര്യം ചെയ്തേക്കാം. ഉപഭോക്താവിന്റെ പേര്, ഫോൺ നമ്പർ, പേയ്‌മെന്റ് വിവരങ്ങൾ തുടങ്ങിയ ആവശ്യമില്ലാത്ത വ്യക്തിഗത വിവരങ്ങൾ നൽകരുത്. ഡെമോ താൽക്കാലികമാണ്; രഹസ്യ വിവരങ്ങൾ അപ്‌ലോഡ് ചെയ്യരുത്. കടയുടെ വിവരങ്ങൾ നീക്കം ചെയ്യുന്നതുവരെ സൂക്ഷിക്കും; ബാക്കപ്പുകൾ കാലാവധി കഴിയുന്നതുവരെയോ നീക്കം ചെയ്യുന്നതുവരെയോ നിലനിന്നേക്കാം.",
+        "ഉപയോഗ നിബന്ധനകൾ",
+        "നിങ്ങൾക്ക് അവകാശമോ അനുമതിയോ ഉള്ള വിവരങ്ങൾ മാത്രം ഉപയോഗിക്കുക. മറ്റൊരാളുടെ അക്കൗണ്ട് തുറക്കാനോ സേവനം ദുരുപയോഗം ചെയ്യാനോ ശ്രമിക്കരുത്; ലോഗിൻ വിവരങ്ങൾ പങ്കിടരുത്. വിൽപ്പന പ്രവചനങ്ങളും സ്റ്റോക്ക് നിർദേശങ്ങളും ഏകദേശ കണക്കുകളാണ്, ഉറപ്പല്ല. സ്റ്റോക്കും കാലാവധിയും വാങ്ങൽ തീരുമാനങ്ങളും സ്വയം പരിശോധിക്കുക. സേവന ലഭ്യതയ്ക്കോ ഡാറ്റ വീണ്ടെടുക്കലിനോ ഉറപ്പില്ല. സബ്‌സ്‌ക്രിപ്‌ഷൻ പേയ്‌മെന്റുകൾ ഈ സേവനം സ്വീകരിക്കുന്നില്ല.",
+        "സഹായം, സ്വകാര്യതാ അഭ്യർത്ഥനകൾ, ഡാറ്റ നീക്കം ചെയ്യൽ",
+        "പ്രശ്നങ്ങൾ, വിവരങ്ങളുടെ പകർപ്പ് അല്ലെങ്കിൽ തിരുത്തൽ, കടയുടെയോ അക്കൗണ്ടിന്റെയോ ഡാറ്റ നീക്കം ചെയ്യൽ എന്നിവയ്ക്ക് ഇമെയിൽ അയയ്ക്കുക. കഴിയുമെങ്കിൽ അക്കൗണ്ടുമായി ബന്ധമുള്ള ഇമെയിൽ ഉപയോഗിച്ച് ആവശ്യം വ്യക്തമാക്കുക. വിവരങ്ങൾ നൽകുന്നതിനോ നീക്കുന്നതിനോ മുമ്പ് അക്കൗണ്ടിന്റെ ഉടമസ്ഥത പരിശോധിക്കും. അഭ്യർത്ഥനകൾ നേരിട്ട് കൈകാര്യം ചെയ്യും; ഇമെയിൽ അയച്ചാൽ മാത്രം ഡാറ്റ സ്വയം നീക്കം ചെയ്യില്ല. പാസ്‌വേഡോ ആക്‌സസ് കീകളോ ഉപഭോക്തൃ രേഖകളോ അയയ്ക്കരുത്.",
+    ),
+    "தமிழ்": (
+        "தனியுரிமை, பயன்பாட்டு விதிகள் மற்றும் உதவி", "தனியுரிமை அறிவிப்பு",
+        "உங்கள் கணக்கை அடையாளம் காண Google உள்நுழைவு பயன்படுத்தப்படுகிறது. நீங்கள் சேர்க்கும் கடைப் பெயர், விற்பனை, சலுகை, இருப்பு, காலாவதி, திருத்தங்கள், சேமித்த மாதிரிகள் மற்றும் கணிப்புகள் கடை சேவைக்காகவும் தரவு மீட்புக்காகவும் சேமிக்கப்படுகின்றன. Google உள்நுழைவை வழங்குகிறது; Railway செயலியையும் தனிப்பட்ட சேமிப்பையும் இயக்குகிறது; Cloudflare R2 குறியாக்கப்பட்ட காப்புப்பிரதிகளை வைத்துள்ளது. இச்சேவைகள் இணைப்பு மற்றும் தொழில்நுட்பத் தகவல்களைக் கையாளலாம். வாடிக்கையாளர் பெயர், தொலைபேசி எண், பணப்பரிவர்த்தனை விவரங்கள் போன்ற தேவையற்ற தனிப்பட்ட தகவல்களை உள்ளிட வேண்டாம். மாதிரி பயன்பாடு தற்காலிகமானது; ரகசியத் தரவைப் பதிவேற்ற வேண்டாம். கடைத் தரவு நீக்கப்படும் வரை இருக்கும்; காப்புப்பிரதிகள் காலாவதியாகும் அல்லது நீக்கப்படும் வரை இருக்கலாம்.",
+        "பயன்பாட்டு விதிகள்",
+        "உரிமை அல்லது அனுமதி உள்ள பதிவுகளை மட்டுமே பயன்படுத்துங்கள். மற்றவர் கணக்கை அணுகவோ சேவையைத் தவறாகப் பயன்படுத்தவோ முயலாதீர்கள்; உள்நுழைவு விவரங்களைப் பகிராதீர்கள். விற்பனைக் கணிப்புகளும் இருப்புப் பரிந்துரைகளும் மதிப்பீடுகள் மட்டுமே, உத்தரவாதம் அல்ல. இருப்பு, காலாவதி மற்றும் கொள்முதல் முடிவுகளை நீங்களே சரிபார்க்கவும். சேவை கிடைப்பதற்கோ தரவு மீட்புக்கோ உத்தரவாதம் இல்லை. சந்தா கட்டணங்களை இச்சேவை செயலாக்குவதில்லை.",
+        "உதவி, தனியுரிமைக் கோரிக்கைகள் மற்றும் தரவு நீக்கம்",
+        "சிக்கல், பதிவுகளின் நகல், திருத்தம் அல்லது கடை/கணக்குத் தரவு நீக்கம் ஆகியவற்றுக்கு மின்னஞ்சல் அனுப்புங்கள். இயன்றால் கணக்குடன் தொடர்புடைய மின்னஞ்சலைப் பயன்படுத்தி கோரிக்கையை விளக்குங்கள். தரவு வழங்குவதற்கோ நீக்குவதற்கோ முன் கணக்கு உரிமை சரிபார்க்கப்படும். கோரிக்கைகள் நேரடியாகக் கையாளப்படும்; மின்னஞ்சல் அனுப்புவது தானாகத் தரவை நீக்காது. கடவுச்சொல், அணுகல் விசை அல்லது வாடிக்கையாளர் பதிவுகளை அனுப்பாதீர்கள்.",
+    ),
+    "हिन्दी": (
+        "गोपनीयता, उपयोग की शर्तें और सहायता", "गोपनीयता सूचना",
+        "आपके खाते की पहचान के लिए Google साइन-इन का उपयोग होता है। दुकान का नाम, बिक्री, प्रचार, स्टॉक, समाप्ति की तारीखें, संशोधन, सहेजे गए मॉडल और अनुमान दुकान की सेवा और डेटा पुनर्प्राप्ति के लिए रखे जाते हैं। Google साइन-इन उपलब्ध कराता है, Railway ऐप व निजी स्टोरेज चलाता है और Cloudflare R2 एन्क्रिप्ट किए गए बैकअप रखता है। ये सेवाएँ कनेक्शन और तकनीकी जानकारी संसाधित कर सकती हैं। ग्राहक के नाम, फ़ोन नंबर, भुगतान विवरण या अन्य अनावश्यक व्यक्तिगत जानकारी दर्ज न करें। डेमो अस्थायी है; उसमें गोपनीय डेटा अपलोड न करें। दुकान के रिकॉर्ड हटाए जाने तक रखे जाते हैं; बैकअप अपनी निर्धारित समाप्ति या हटाए जाने तक रह सकते हैं।",
+        "उपयोग की शर्तें",
+        "केवल वही रिकॉर्ड उपयोग करें जिन्हें रखने या अपलोड करने की अनुमति है। दूसरे खाते तक पहुँचने या सेवा का दुरुपयोग करने का प्रयास न करें; लॉगिन जानकारी साझा न करें। बिक्री अनुमान और स्टॉक सुझाव केवल अनुमान हैं, गारंटी नहीं। स्टॉक, समाप्ति और खरीद निर्णय स्वयं जाँचें। सेवा की उपलब्धता या डेटा वापस मिलने की गारंटी नहीं है। यह सेवा सदस्यता भुगतान नहीं लेती है।",
+        "सहायता, गोपनीयता अनुरोध और डेटा हटाना",
+        "समस्या, रिकॉर्ड की प्रति या सुधार, दुकान अथवा खाते का डेटा हटाने के लिए ईमेल करें। संभव हो तो खाते से जुड़े ईमेल का उपयोग करें और अनुरोध समझाएँ। जानकारी देने या मिटाने से पहले खाते के स्वामित्व की पुष्टि की जाएगी। अनुरोध मैन्युअल तरीके से संभाले जाते हैं; ईमेल करने से डेटा अपने आप नहीं मिटता। पासवर्ड, एक्सेस कुंजी या ग्राहक रिकॉर्ड न भेजें।",
+    ),
+}
+
+
+def render_customer_help(language):
+    title, privacy_title, privacy, terms_title, terms, support_title, support = CUSTOMER_HELP.get(language, CUSTOMER_HELP["English"])
+    with st.expander(title):
+        st.markdown("**" + privacy_title + "**")
+        st.write(privacy)
+        st.markdown("**" + terms_title + "**")
+        st.write(terms)
+        st.markdown("**" + support_title + "**")
+        st.write(support)
+        st.markdown(f"[{CUSTOMER_SUPPORT_EMAIL}](mailto:{CUSTOMER_SUPPORT_EMAIL})")
+
+
+def safe_csv_download(frame, **kwargs):
+    """Neutralize spreadsheet formula injection in exported text fields only."""
+    output = frame.copy()
+    for column in output.select_dtypes(include=["object", "string", "category"]).columns:
+        def neutralize(value):
+            if isinstance(value, str) and (value.startswith(("\t", "\r", "\n")) or value.lstrip().startswith(("=", "+", "-", "@"))):
+                return "'" + value
+            return value
+        output[column] = output[column].astype(object).map(neutralize)
+    return output.to_csv(index=False, **kwargs).encode("utf-8")
+
+
 st.title(t("🛒 Grocery Sales & Stock Predictor"))
+render_customer_help(app_language)
 # Welcome page: a guest must explicitly choose sample or real data.
 from pathlib import Path as _SavedDataPath
 import os
@@ -347,6 +410,7 @@ if not trusted_local:
 
         if st.sidebar.button(t("Sign out"), width="stretch"):
 
+            st.session_state.clear()
             st.logout()
 
             st.stop()
@@ -385,6 +449,7 @@ if not trusted_local:
 
             st.error(t(str(error)))
             if st.button(t("Sign in again"), key="reauthenticate"):
+                st.session_state.clear()
                 st.logout()
             st.stop()
 
@@ -1220,7 +1285,7 @@ with tab_overview:
     st.dataframe(localized_table(store_stats.loc[[store_choice]].reset_index()), width="stretch")
     st.download_button(
         t("Download selected-family CSV"),
-        data=family_data.to_csv(index=False).encode("utf-8"),
+        data=safe_csv_download(family_data),
         file_name=f"sales_{selected_family.lower().replace(' ', '_')}.csv",
         mime="text/csv",
     )
@@ -2109,9 +2174,7 @@ with tab_forecast:
 
                     st.download_button(
                         t("Download combined forecasts CSV"),
-                        data=combined_forecasts.to_csv(
-                            index=False
-                        ).encode("utf-8"),
+                        data=safe_csv_download(combined_forecasts),
                         file_name="combined_sales_forecasts.csv",
                         mime="text/csv"
                     )
@@ -2247,10 +2310,7 @@ with tab_forecast:
 
             st.download_button(
                 t("Download forecasts CSV"),
-                quick_result.to_csv(
-                    index=False,
-                    date_format="%Y-%m-%d"
-                ).encode("utf-8"),
+                safe_csv_download(quick_result, date_format="%Y-%m-%d"),
                 file_name="quick_forecast.csv",
                 mime="text/csv",
                 key="download_quick_forecast"
@@ -2447,7 +2507,7 @@ with tab_forecast:
 
                 st.download_button(
                     t("Download forecasts CSV"),
-                    data=forecasts.to_csv(index=False).encode("utf-8"),
+                    data=safe_csv_download(forecasts),
                     file_name="grocery_experimental_forecasts.csv", mime="text/csv",
                 )
 
