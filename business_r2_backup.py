@@ -309,7 +309,7 @@ def r2_client(config):
     )
 
 
-def get_verified_object(client, bucket, key, encryption_key):
+def get_verified_object(client, bucket, key, encryption_key, destination=None):
     response = client.get_object(Bucket=bucket, Key=key)
     body = response["Body"]
     try:
@@ -318,7 +318,13 @@ def get_verified_object(client, bucket, key, encryption_key):
         body.close()
     if len(encrypted) != response.get("ContentLength") or sha256(encrypted) != response.get("Metadata", {}).get("sha256"):
         raise ValueError("Remote backup checksum mismatch.")
-    return encrypted, verify_snapshot(encrypted, encryption_key)
+    return encrypted, verify_snapshot(encrypted, encryption_key, destination)
+
+
+def verify_remote_recovery(client, bucket, key, encryption_key):
+    # Recover outside the live volume, verify databases, and remove the drill.
+    with tempfile.TemporaryDirectory(prefix="grocery_r2_recovery_drill_") as folder:
+        return get_verified_object(client, bucket, key, encryption_key, Path(folder) / "recovered")
 
 
 def backup_once(client, bucket, data_root, encryption_key, day=None):
@@ -342,7 +348,7 @@ def backup_once(client, bucket, data_root, encryption_key, day=None):
             break
         token = page["NextContinuationToken"]
     if any(obj["Key"] == key for obj in objects):
-        _, manifest = get_verified_object(client, bucket, key, encryption_key)
+        _, manifest = verify_remote_recovery(client, bucket, key, encryption_key)
         return "already_verified", manifest
     if len(objects) >= MAX_OBJECTS:
         raise ValueError("Backup bucket object limit reached; review its lifecycle.")
@@ -354,7 +360,7 @@ def backup_once(client, bucket, data_root, encryption_key, day=None):
                       ContentType="application/octet-stream",
                       Metadata={"sha256": sha256(encrypted), "format": "grocery-backup-v1"},
                       IfNoneMatch="*")
-    downloaded, checked = get_verified_object(client, bucket, key, encryption_key)
+    downloaded, checked = verify_remote_recovery(client, bucket, key, encryption_key)
     if downloaded != encrypted or checked != manifest:
         raise ValueError("Remote backup verification failed.")
     return "uploaded_verified", manifest
@@ -400,6 +406,7 @@ def main():
             try:
                 result, manifest = backup_once(client, bucket, root, key, day)
                 backup_status(result)
+                backup_status("isolated recovery verified")
                 if manifest["model_pairs_skipped"]:
                     backup_status("some retrainable model caches were skipped")
                 last_verified_day = day
