@@ -38,6 +38,24 @@ def _predict(method, dates, values, horizon):
             horizon
         )
 
+    if method in ("average_14", "average_28", "average_56"):
+        days = int(method.split("_")[1])
+        return np.repeat(np.mean(values[-days:]), horizon)
+
+    if method in ("weekday_4", "weekday_8"):
+        weeks = min(int(method.split("_")[1]), len(values) // 7)
+        pattern = np.asarray(values[-7 * weeks:]).reshape(-1, 7).mean(axis=0)
+        return np.resize(pattern, horizon)
+
+    if method == "weighted_average":
+        recent = np.asarray(values[-28:])
+        weights = np.exp(np.linspace(-1.5, 0, len(recent)))
+        return np.repeat(np.average(recent, weights=weights), horizon)
+
+    if method == "seasonal_average_blend":
+        return (0.5 * _predict("weekday_4", dates, values, horizon)
+                + 0.5 * _predict("average_28", dates, values, horizon))
+
     if method == "ridge":
 
         X = [
@@ -160,6 +178,36 @@ def adaptive_short_forecast(store_data, horizon=7, min_adaptive_days=28):
         ):
             selected = best
 
+        # Keep the original method unless a lightweight alternative improves
+        # the same chronological validation score by at least another 5%.
+        # More complex seasonal averages are intended for regular weekly demand.
+        # Preserve the existing behavior on intermittent or irregular series.
+        left, right = values[:-7], values[7:]
+        weekly_correlation = (
+            float(np.corrcoef(left, right)[0, 1])
+            if len(left) >= 7 and np.std(left) > 0 and np.std(right) > 0
+            else 0.0
+        )
+        stable_weekly_demand = (
+            np.mean(values > 0) >= 0.75 and weekly_correlation >= 0.5
+        )
+        if history_days >= 42 and stable_weekly_demand:
+            original_selected = selected
+            alternatives = [
+                "average_14", "average_28", "average_56",
+                "weekday_4", "weekday_8", "weighted_average",
+                "seasonal_average_blend",
+            ]
+            for method in alternatives:
+                absolute_errors = []
+                for start in starts:
+                    predicted = _predict(method, dates[:start], values[:start], 7)
+                    absolute_errors.extend(np.abs(values[start:start + 7] - predicted))
+                errors[method] = float(np.mean(absolute_errors))
+            candidate = min(alternatives, key=errors.get)
+            if errors[original_selected] > 0 and errors[candidate] <= 0.95 * errors[original_selected]:
+                selected = candidate
+
     predictions = _predict(
         selected,
         dates,
@@ -175,11 +223,20 @@ def adaptive_short_forecast(store_data, horizon=7, min_adaptive_days=28):
         "estimated_sales": predictions
     })
 
+    # Maintain the established multilingual UI labels. The specific variant
+    # is included separately for diagnostics.
+    label = ("average" if selected.startswith("average_") or selected == "weighted_average"
+             else "weekly" if selected.startswith("weekday_") or selected == "seasonal_average_blend"
+             else selected)
+    reported_errors = dict(errors)
+    if selected in errors:
+        reported_errors[label] = errors[selected]
     information = {
-        "method": selected,
+        "method": label,
+        "method_variant": selected,
         "history_days": history_days,
         "validation_windows": validation_windows,
-        "validation_errors": errors
+        "validation_errors": reported_errors
     }
 
     return result, None, information
