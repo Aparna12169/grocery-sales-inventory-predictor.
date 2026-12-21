@@ -304,7 +304,8 @@ def r2_client(config):
         endpoint_url=f"https://{config['GROCERY_R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
         aws_access_key_id=config["GROCERY_R2_ACCESS_KEY_ID"],
         aws_secret_access_key=config["GROCERY_R2_SECRET_ACCESS_KEY"],
-        config=Config(connect_timeout=10, read_timeout=60, retries={"max_attempts": 2, "mode": "standard"},
+        config=Config(signature_version="s3v4", s3={"addressing_style": "path"},
+                      connect_timeout=10, read_timeout=60, retries={"max_attempts": 2, "mode": "standard"},
                       request_checksum_calculation="when_required", response_checksum_validation="when_required")
     )
 
@@ -385,6 +386,12 @@ def main():
         root = Path(os.environ["GROCERY_PRIVATE_DATA_ROOT"]).resolve(strict=True)
         bucket = config["GROCERY_R2_BUCKET"]
         key = config["GROCERY_R2_ENCRYPTION_KEY"].encode("ascii")
+        if not re.fullmatch(r"[0-9a-fA-F]{32}", config["GROCERY_R2_ACCESS_KEY_ID"]):
+            backup_status("invalid S3 Access Key ID format; use the 32-character R2 Access Key ID, not API Token")
+            raise SystemExit(1)
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", config["GROCERY_R2_SECRET_ACCESS_KEY"]):
+            backup_status("invalid S3 Secret Access Key format; use the matching 64-character R2 Secret Access Key")
+            raise SystemExit(1)
         client = r2_client(config)
     except Exception:
         backup_status("configuration unavailable; check variables and SDK")
@@ -424,6 +431,13 @@ def main():
                     code = error.response.get("Error", {}).get("Code")
                     operation = error.operation_name
                     detail += ": " + (code if code in known_codes else "other S3 error")
+                    message = str(error.response.get("Error", {}).get("Message", "")).lower()
+                    if "credential access key" in message and "length" in message:
+                        detail += "; Access Key ID format rejected"
+                    elif "signature" in message:
+                        detail += "; credential signature rejected"
+                    elif "bucket" in message and ("invalid" in message or "not exist" in message):
+                        detail += "; bucket configuration rejected"
                     if operation in {"ListObjectsV2", "PutObject", "GetObject"}:
                         detail += " during " + operation
                 backup_status("FAILED (" + detail + "); review configuration, quota and logs")
